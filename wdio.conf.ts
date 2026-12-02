@@ -74,6 +74,13 @@ export const config: Options.Testrunner = {
 			// see https://webdriver.io/docs/desktop-testing/electron/configuration/#service-options
 			'wdio:electronServiceOptions': {
 				appArgs: process.platform === 'linux' ? ['headless'] : [],
+				// wdio-electron-service always looks for a binary matching
+				// `productName` ("Etcher"), but our Forge config names the
+				// Linux executable lowercase ("etcher") to match Debian/RPM
+				// packaging conventions, so auto-detection misses it there.
+				...(process.platform === 'linux' && {
+					appBinaryPath: `./out/Etcher-linux-${process.arch}/etcher`,
+				}),
 			},
 		},
 	],

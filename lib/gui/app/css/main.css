@@ -14,17 +14,27 @@
  * limitations under the License.
  */
 
+/* Funnel Sans variable fonts (weights 300-800), SIL OFL 1.1: see fonts/FunnelSans-OFL.txt */
 @font-face {
-	font-family: 'SourceSansPro';
-	src: url('./fonts/SourceSansPro-Regular.ttf') format('truetype');
-	font-weight: 500;
+	font-family: 'Funnel Sans';
+	src: url('./fonts/FunnelSans-VariableFont_wght.ttf') format('truetype');
+	font-weight: 300 800;
 	font-style: normal;
 }
 
 @font-face {
-	font-family: 'SourceSansPro';
-	src: url('./fonts/SourceSansPro-SemiBold.ttf') format('truetype');
-	font-weight: 600;
+	font-family: 'Funnel Sans';
+	src: url('./fonts/FunnelSans-Italic-VariableFont_wght.ttf') format('truetype');
+	font-weight: 300 800;
+	font-style: italic;
+}
+
+/* Funnel Display variable font (weights 300-800), used for buttons. SIL OFL
+   1.1: see fonts/FunnelDisplay-OFL.txt */
+@font-face {
+	font-family: 'Funnel Display';
+	src: url('./fonts/FunnelDisplay-VariableFont_wght.ttf') format('truetype');
+	font-weight: 300 800;
 	font-style: normal;
 }
 
@@ -34,7 +44,8 @@ body {
 	overflow: hidden;
 
 	/* Prevent white flash when running application */
-	background-color: #4d5057;
+	/* colors.background (plain CSS can't read the theme) */
+	background-color: #27212a;
 
 	/* Prevent WebView bounce effect in OS X */
 	height: 100%;
@@ -57,10 +68,38 @@ input[type='checkbox'] + div {
 	box-shadow: none !important;
 }
 
+/*
+ * White checkboxes everywhere (checked, unchecked and on hover) with a
+ * #27212A (colors.foreground.inverse) border and tick. Overrides rendition,
+ * which fills checked boxes with the primary color. `body` raises
+ * specificity above rendition's own hover rule.
+ */
+body label input[type='checkbox'] + div,
+body label:hover input[type='checkbox']:not([disabled]) + div {
+	background: #ffffff !important;
+	border-color: #27212a !important;
+}
+
+/*
+ * Toggle knob hover: #564D5A (colors.backgroundHover; plain CSS can't read
+ * the theme), same as the modal submit button hover
+ * (overrides rendition's hover, which uses the primary colour). The resting
+ * knob colour (colors.background) is set in theme.ts.
+ */
+body label:hover input[type='checkbox']:not([disabled]) + span > span {
+	background: #564d5a !important;
+	border-color: #564d5a !important;
+}
+
+body label input[type='checkbox'] + div > svg {
+	stroke: #27212a !important;
+}
+
 .disabled {
-	opacity: 0.4;
+	/* 0x59 / 0xFF: turns #FBF4EE icons into #FBF4EE59 */
+	opacity: 0.35;
 }
 
 #rendition-tooltip-root > div {
-	font-family: 'SourceSansPro', sans-serif;
+	font-family: 'Funnel Sans', sans-serif;
 }

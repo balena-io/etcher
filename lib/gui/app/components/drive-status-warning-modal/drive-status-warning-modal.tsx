@@ -28,19 +28,12 @@ const DriveStatusWarningModal = ({
 	return (
 		<Modal
 			footerShadow={false}
-			reverseFooterButtons={true}
 			done={done}
 			cancel={cancel}
 			cancelButtonProps={{
-				primary: false,
-				warning: true,
 				children: i18next.t('drives.changeTarget'),
 			}}
 			action={i18next.t('sure')}
-			primaryButtonProps={{
-				primary: false,
-				outline: true,
-			}}
 		>
 			<Flex
 				flexDirection="column"
