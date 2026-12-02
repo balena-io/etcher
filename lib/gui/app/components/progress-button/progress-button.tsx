@@ -20,7 +20,7 @@ import { default as styled } from 'styled-components';
 
 import { fromFlashState } from '../../modules/progress-status';
 import { StepButton } from '../../styled-components';
-import { colors } from '../../theme';
+import { colors, theme } from '../../theme';
 import * as i18next from 'i18next';
 
 const FlashProgressBar = styled(ProgressBar)`
@@ -65,6 +65,11 @@ const CancelButton = styled(({ type, onClick, ...props }) => {
 	);
 })`
 	font-weight: 600;
+
+	/* Text button: body font, not the button font */
+	&&& {
+		font-family: ${theme.font};
+	}
 
 	&&&,
 	&&&:hover,

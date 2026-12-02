@@ -14,17 +14,27 @@
  * limitations under the License.
  */
 
+/* Funnel Sans variable fonts (weights 300-800), SIL OFL 1.1: see fonts/FunnelSans-OFL.txt */
 @font-face {
-	font-family: 'SourceSansPro';
-	src: url('./fonts/SourceSansPro-Regular.ttf') format('truetype');
-	font-weight: 500;
+	font-family: 'Funnel Sans';
+	src: url('./fonts/FunnelSans-VariableFont_wght.ttf') format('truetype');
+	font-weight: 300 800;
 	font-style: normal;
 }
 
 @font-face {
-	font-family: 'SourceSansPro';
-	src: url('./fonts/SourceSansPro-SemiBold.ttf') format('truetype');
-	font-weight: 600;
+	font-family: 'Funnel Sans';
+	src: url('./fonts/FunnelSans-Italic-VariableFont_wght.ttf') format('truetype');
+	font-weight: 300 800;
+	font-style: italic;
+}
+
+/* Funnel Display variable font (weights 300-800), used for buttons. SIL OFL
+   1.1: see fonts/FunnelDisplay-OFL.txt */
+@font-face {
+	font-family: 'Funnel Display';
+	src: url('./fonts/FunnelDisplay-VariableFont_wght.ttf') format('truetype');
+	font-weight: 300 800;
 	font-style: normal;
 }
 
@@ -35,7 +45,7 @@ body {
 
 	/* Prevent white flash when running application */
 	/* colors.background (plain CSS can't read the theme) */
-	background-color: #27212A;
+	background-color: #27212a;
 
 	/* Prevent WebView bounce effect in OS X */
 	height: 100%;
@@ -89,5 +99,5 @@ body label input[type='checkbox'] + div > svg {
 }
 
 #rendition-tooltip-root > div {
-	font-family: 'SourceSansPro', sans-serif;
+	font-family: 'Funnel Sans', sans-serif;
 }

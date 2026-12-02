@@ -133,6 +133,8 @@ export const StepButton = styled((props: ButtonProps) => (
 
 export const ChangeButton = styled(Button)`
 	&& {
+		/* Text button: body font, not the button font */
+		font-family: ${theme.font};
 		border-radius: 0;
 		color: ${colors.foreground.link};
 		padding: 0;
@@ -150,6 +152,11 @@ export const ChangeButton = styled(Button)`
 `;
 
 export const StepNameButton = styled(BaseButton)`
+	/* Text button: body font, not the button font */
+	&& {
+		font-family: ${theme.font};
+	}
+
 	display: inline-flex;
 	justify-content: center;
 	align-items: center;

@@ -90,7 +90,9 @@ export const colors = {
 	},
 };
 
-const font = 'SourceSansPro';
+const font = "'Funnel Sans', sans-serif";
+// Buttons use Funnel Display, except text buttons (see styled-components.tsx)
+export const buttonFont = "'Funnel Display', sans-serif";
 
 export const theme = _.merge({}, Theme, {
 	colors,
@@ -120,6 +122,7 @@ export const theme = _.merge({}, Theme, {
 		extend: () => `
 			width: 200px;
 			font-size: 16px;
+			font-family: ${buttonFont};
 
 			&& {
 				width: 200px;

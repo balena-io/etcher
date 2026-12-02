@@ -286,7 +286,7 @@ export class MainPage extends React.Component<
 					/>
 				</Flex>
 				{this.state.analyticsAlertIsVisible && (
-					<Alert mt="18px" style={{ boxShadow: 'none', fontSize: '12px' }}>
+					<Alert mt="0" style={{ boxShadow: 'none', fontSize: '12px' }}>
 						<Flex alignItems="center" justifyContent="space-between">
 							<Flex flexDirection="column">
 								<div>
