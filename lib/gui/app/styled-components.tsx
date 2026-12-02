@@ -24,6 +24,7 @@ import {
 	Alert as AlertBase,
 	Flex,
 	Button,
+	Link as LinkBase,
 	Modal as ModalBase,
 	Provider,
 	Table as BaseTable,
@@ -41,6 +42,74 @@ export const BaseButton = styled(Button)`
 	width: 200px;
 	height: 48px;
 	font-size: 16px;
+	border-radius: 0;
+
+	${(props: ButtonProps) =>
+		props.primary
+			? `
+		&&&:enabled,
+		&&&:enabled:focus {
+			background: ${colors.primary.background};
+			color: ${colors.foreground.inverse};
+			font-weight: 600;
+
+			svg {
+				color: ${colors.foreground.inverse} !important;
+			}
+		}
+
+		&&&:enabled:hover,
+		&&&:enabled:active {
+			background: ${colors.primary.hover};
+			color: ${colors.foreground.inverse};
+			font-weight: 600;
+
+			svg {
+				color: ${colors.foreground.inverse} !important;
+			}
+		}
+	`
+			: ''}
+
+	&&&:disabled {
+		background-color: ${colors.dark.disabled.background};
+		color: ${colors.dark.disabled.foreground};
+
+		svg {
+			color: ${colors.dark.disabled.foreground} !important;
+		}
+	}
+`;
+
+/**
+ * @summary Plain step-style button: subtle text at rest, primary background
+ * with inverse text on hover
+ */
+export const subtleButtonStyles = css`
+	color: ${colors.foreground.subtle};
+
+	:enabled:hover {
+		background-color: ${colors.primary.hover};
+		color: ${colors.foreground.inverse};
+		font-weight: 600;
+
+		svg {
+			color: ${colors.foreground.inverse} !important;
+		}
+	}
+`;
+
+/**
+ * @summary Link in the "link" colour. Rendition defaults links to the
+ * primary colour.
+ */
+export const Link = styled((props) => (
+	<LinkBase color={colors.foreground.link} {...props} />
+))`
+	&&:hover,
+	&&:active {
+		color: ${colors.foreground.linkHover};
+	}
 `;
 
 export const IconButton = styled((props) => <Button plain {...props} />)`
@@ -48,7 +117,7 @@ export const IconButton = styled((props) => <Button plain {...props} />)`
 		width: 24px;
 		height: 24px;
 		font-size: 24px;
-		color: #fff;
+		color: ${colors.foreground.subtle};
 
 		> svg {
 			font-size: 1em;
@@ -59,23 +128,22 @@ export const IconButton = styled((props) => <Button plain {...props} />)`
 export const StepButton = styled((props: ButtonProps) => (
 	<BaseButton {...props}></BaseButton>
 ))`
-	color: #ffffff;
 	font-size: 14px;
 `;
 
 export const ChangeButton = styled(Button)`
 	&& {
-		border-radius: 24px;
-		color: ${colors.primary.background};
+		border-radius: 0;
+		color: ${colors.foreground.link};
 		padding: 0;
 		height: 18px;
 		font-size: 14px;
 
 		&:enabled {
 			&:hover,
-			&:focus,
+			&:focus-visible,
 			&:active {
-				color: #8f9297;
+				color: ${colors.foreground.linkHover};
 			}
 		}
 	}
@@ -87,13 +155,13 @@ export const StepNameButton = styled(BaseButton)`
 	align-items: center;
 	width: 100%;
 	font-weight: normal;
-	color: ${colors.dark.foreground};
+	color: ${colors.foreground.subtle};
 
 	&:enabled {
 		&:hover,
-		&:focus,
+		&:focus-visible,
 		&:active {
-			color: #8f9297;
+			color: ${colors.foreground.subtle};
 		}
 	}
 `;
@@ -105,11 +173,7 @@ export const Footer = styled(Txt)`
 `;
 
 export const DetailsText = (props: FlexProps) => (
-	<Flex
-		alignItems="center"
-		color={colors.dark.disabled.foreground}
-		{...props}
-	/>
+	<Flex alignItems="center" color={colors.foreground.muted} {...props} />
 );
 
 const modalFooterShadowCss = css`
@@ -136,29 +200,101 @@ const modalFooterShadowCss = css`
 	background-attachment: local, local, scroll, scroll;
 `;
 
-export const Modal = styled(({ style, children, ...props }) => {
-	return (
-		<ModalBase
-			position="top"
-			width="97vw"
-			cancelButtonProps={{
-				style: {
-					marginRight: '20px',
-					border: 'solid 1px #2a506f',
-				},
-			}}
-			style={{
-				height: '87.5vh',
-				...style,
-			}}
-			{...props}
-		>
-			<ScrollableFlex flexDirection="column" width="100%" height="90%">
-				{children.length ? children.map((c: any) => <>{c}</>) : children}
-			</ScrollableFlex>
-		</ModalBase>
-	);
-})`
+/**
+ * @summary Strip anything that would change a modal button's colour variant,
+ * so every modal uses the standard submit and cancel styles
+ */
+const withoutButtonVariant = ({
+	warning,
+	danger,
+	outline,
+	primary,
+	secondary,
+	tertiary,
+	quartenary,
+	info,
+	success,
+	plain,
+	light,
+	bg,
+	color,
+	...rest
+}: ButtonProps = {}): ButtonProps => rest;
+
+/**
+ * @summary Standard modal submit button: filled with foreground inverse.
+ *
+ * When disabled, keep that style but at reduced opacity: the global disabled
+ * button style (transparent background, light text) is meant for the dark
+ * main page and makes the button invisible on a light modal.
+ */
+const withModalPrimaryButton = (buttonProps?: ButtonProps): ButtonProps => {
+	const rest = withoutButtonVariant(buttonProps);
+	return {
+		...rest,
+		bg: colors.foreground.inverse,
+		style: {
+			...rest.style,
+			...(rest.disabled && {
+				background: colors.foreground.inverse,
+				color: '#ffffff',
+				opacity: 0.35,
+			}),
+		},
+	};
+};
+
+/**
+ * @summary Standard modal cancel button: white with a foreground inverse
+ * border
+ */
+const withModalCancelButton = (buttonProps?: ButtonProps): ButtonProps => {
+	const rest = withoutButtonVariant(buttonProps);
+	return {
+		...rest,
+		style: {
+			...rest.style,
+			border: `solid 1px ${colors.foreground.inverse}`,
+		},
+	};
+};
+
+export const SmallModal = ({
+	primaryButtonProps,
+	cancelButtonProps,
+	...props
+}: any) => (
+	<ModalBase
+		primaryButtonProps={withModalPrimaryButton(primaryButtonProps)}
+		cancelButtonProps={withModalCancelButton(cancelButtonProps)}
+		{...props}
+	/>
+);
+
+export const Modal = styled(
+	({ style, children, primaryButtonProps, cancelButtonProps, ...props }) => {
+		return (
+			<ModalBase
+				primaryButtonProps={withModalPrimaryButton(primaryButtonProps)}
+				position="top"
+				width="97vw"
+				cancelButtonProps={withModalCancelButton({
+					...cancelButtonProps,
+					style: { marginRight: '20px', ...cancelButtonProps?.style },
+				})}
+				style={{
+					height: '87.5vh',
+					...style,
+				}}
+				{...props}
+			>
+				<ScrollableFlex flexDirection="column" width="100%" height="90%">
+					{children.length ? children.map((c: any) => <>{c}</>) : children}
+				</ScrollableFlex>
+			</ModalBase>
+		);
+	},
+)`
 	> div {
 		padding: 0;
 		height: 99%;
@@ -187,8 +323,7 @@ export const Modal = styled(({ style, children, ...props }) => {
 
 		> div:last-child {
 			margin: 0;
-			flex-direction: ${(props) =>
-				props.reverseFooterButtons ? 'row-reverse' : 'row'};
+			flex-direction: row;
 			border-radius: 0 0 7px 7px;
 			height: 80px;
 			background-color: #fff;
@@ -279,8 +414,8 @@ function StyledTable<T>() {
 					props.checkedRowsNumber !== props.data.length
 						? `
 						font-weight: 600;
-						color: ${colors.primary.foreground};
-						background: ${colors.primary.background};
+						color: ${colors.foreground.inverse};
+						background: #ffffff;
 
 						::after {
 							content: '–';

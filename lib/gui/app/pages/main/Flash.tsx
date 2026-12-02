@@ -18,7 +18,7 @@ import CircleSvg from '@fortawesome/fontawesome-free/svgs/solid/circle.svg';
 import * as _ from 'lodash';
 import * as path from 'path';
 import * as React from 'react';
-import { Flex, Modal as SmallModal, Txt } from 'rendition';
+import { Flex, Txt } from 'rendition';
 
 import * as constraints from '../../../../shared/drive-constraints';
 import * as messages from '../../../../shared/messages';
@@ -29,6 +29,8 @@ import * as selection from '../../models/selection-state';
 import * as analytics from '../../modules/analytics';
 import * as imageWriter from '../../modules/image-writer';
 import * as notification from '../../os/notification';
+import { SmallModal } from '../../styled-components';
+import { colors } from '../../theme';
 import {
 	selectAllTargets,
 	TargetSelectorModal,
@@ -203,13 +205,6 @@ export class FlashStep extends React.PureComponent<
 		}
 	}
 
-	private hasListWarnings(drives: any[]) {
-		if (drives.length === 0 || flashState.isFlashing()) {
-			return;
-		}
-		return drives.filter((drive) => drive.isSystem).length > 0;
-	}
-
 	private async tryFlash() {
 		const drives = selection.getSelectedDrives().map((drive) => {
 			return {
@@ -260,7 +255,7 @@ export class FlashStep extends React.PureComponent<
 					style={this.props.style}
 				>
 					<FlashSvg
-						width="40px"
+						height="40px"
 						className={this.props.shouldFlashStepBeDisabled ? 'disabled' : ''}
 						style={{
 							margin: '0 auto',
@@ -274,7 +269,6 @@ export class FlashStep extends React.PureComponent<
 						position={this.props.position}
 						disabled={this.props.shouldFlashStepBeDisabled}
 						cancel={imageWriter.cancel}
-						warning={this.hasListWarnings(selection.getSelectedDrives())}
 						callback={() => this.tryFlash()}
 					/>
 
@@ -283,7 +277,7 @@ export class FlashStep extends React.PureComponent<
 							<Flex
 								justifyContent="space-between"
 								fontSize="14px"
-								color="#7e8085"
+								color={colors.foreground.subtle}
 								width="100%"
 							>
 								<Txt>

@@ -34,7 +34,8 @@ body {
 	overflow: hidden;
 
 	/* Prevent white flash when running application */
-	background-color: #4d5057;
+	/* colors.background (plain CSS can't read the theme) */
+	background-color: #27212A;
 
 	/* Prevent WebView bounce effect in OS X */
 	height: 100%;
@@ -57,8 +58,34 @@ input[type='checkbox'] + div {
 	box-shadow: none !important;
 }
 
+/*
+ * White checkboxes everywhere (checked, unchecked and on hover) with a
+ * #27212A (colors.foreground.inverse) border and tick. Overrides rendition,
+ * which fills checked boxes with the primary color. `body` raises
+ * specificity above rendition's own hover rule.
+ */
+body label input[type='checkbox'] + div,
+body label:hover input[type='checkbox']:not([disabled]) + div {
+	background: #ffffff !important;
+	border-color: #27212a !important;
+}
+
+/*
+ * Toggle knob: colors.background. No hover colour yet, so override
+ * rendition's hover (which uses the primary colour) with the same value.
+ */
+body label:hover input[type='checkbox']:not([disabled]) + span > span {
+	background: #27212a !important;
+	border-color: #27212a !important;
+}
+
+body label input[type='checkbox'] + div > svg {
+	stroke: #27212a !important;
+}
+
 .disabled {
-	opacity: 0.4;
+	/* 0x59 / 0xFF: turns #FBF4EE icons into #FBF4EE59 */
+	opacity: 0.35;
 }
 
 #rendition-tooltip-root > div {

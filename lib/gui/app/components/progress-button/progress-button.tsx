@@ -20,6 +20,7 @@ import { default as styled } from 'styled-components';
 
 import { fromFlashState } from '../../modules/progress-status';
 import { StepButton } from '../../styled-components';
+import { colors } from '../../theme';
 import * as i18next from 'i18next';
 
 const FlashProgressBar = styled(ProgressBar)`
@@ -42,7 +43,7 @@ const FlashProgressBar = styled(ProgressBar)`
 	font-size: 16px;
 	line-height: 48px;
 
-	background: #2f3033;
+	background: #00000080;
 `;
 
 interface ProgressButtonProps {
@@ -53,14 +54,7 @@ interface ProgressButtonProps {
 	disabled: boolean;
 	cancel: (type: string) => void;
 	callback: () => void;
-	warning?: boolean;
 }
-
-const colors = {
-	decompressing: '#00aeef',
-	flashing: '#da60ff',
-	verifying: '#1ac135',
-} as const;
 
 const CancelButton = styled(({ type, onClick, ...props }) => {
 	const status = type === 'verifying' ? i18next.t('skip') : i18next.t('cancel');
@@ -72,17 +66,23 @@ const CancelButton = styled(({ type, onClick, ...props }) => {
 })`
 	font-weight: 600;
 
-	&&& {
+	&&&,
+	&&&:hover,
+	&&&:focus,
+	&&&:active {
 		width: auto;
 		height: auto;
 		font-size: 14px;
+		color: ${colors.foreground.subtle};
+		background: none;
+		border: none;
+		box-shadow: none;
 	}
 `;
 
 export class ProgressButton extends React.PureComponent<ProgressButtonProps> {
 	public render() {
 		const percentage = this.props.percentage;
-		const warning = this.props.warning;
 		const { status, position } = fromFlashState({
 			type: this.props.type,
 			percentage,
@@ -104,25 +104,21 @@ export class ProgressButton extends React.PureComponent<ProgressButtonProps> {
 						}}
 					>
 						<Flex>
-							<Txt color="#fff">{status}&nbsp;</Txt>
-							<Txt color={colors[type]}>{position}</Txt>
+							<Txt color={colors.foreground.subtle}>{status}&nbsp;</Txt>
+							<Txt color={colors.accent.secondary}>{position}</Txt>
 						</Flex>
-						{type && (
-							<CancelButton
-								type={type}
-								onClick={this.props.cancel}
-								color="#00aeef"
-							/>
-						)}
+						{type && <CancelButton type={type} onClick={this.props.cancel} />}
 					</Flex>
-					<FlashProgressBar background={colors[type]} value={percentage} />
+					<FlashProgressBar
+						background={colors.accent.secondary}
+						value={percentage}
+					/>
 				</>
 			);
 		}
 		return (
 			<StepButton
-				primary={!warning}
-				warning={warning}
+				primary
 				onClick={this.props.callback}
 				disabled={this.props.disabled}
 				style={{

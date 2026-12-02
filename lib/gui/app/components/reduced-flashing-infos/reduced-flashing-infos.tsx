@@ -21,6 +21,7 @@ import DriveSvg from '../../../assets/drive.svg';
 import ImageSvg from '../../../assets/image.svg';
 import { SVGIcon } from '../svg-icon/svg-icon';
 import { middleEllipsis } from '../../utils/middle-ellipsis';
+import { colors } from '../../theme';
 
 interface ReducedFlashingInfosProps {
 	imageLogo?: string;
@@ -59,7 +60,7 @@ export class ReducedFlashingInfos extends React.Component<ReducedFlashingInfosPr
 					>
 						{middleEllipsis(imageName, 16)}
 					</Txt>
-					<Txt color="#7e8085">{this.props.imageSize}</Txt>
+					<Txt color={colors.foreground.subtle}>{this.props.imageSize}</Txt>
 				</Flex>
 
 				<Flex>
