@@ -1,8 +1,8 @@
 {
-  "name": "balena-etcher",
+  "name": "Etcher",
   "private": true,
-  "displayName": "balenaEtcher",
-  "productName": "balenaEtcher",
+  "displayName": "Etcher",
+  "productName": "Etcher",
   "version": "2.1.10",
   "packageType": "local",
   "main": ".webpack/main",
