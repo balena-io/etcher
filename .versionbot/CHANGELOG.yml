@@ -1,4 +1,14 @@
 - commits:
+    - subject: "patch: bump pkg node to 24.22.3"
+      hash: c741cf9daa50fd439b53cd752c3c4be4784374b6
+      body: ""
+      footer: {}
+      author: Edwin Joassart
+      nested: []
+  version: 2.1.10
+  title: ""
+  date: 2026-12-02T21:21:49.137Z
+- commits:
     - subject: "patch: Check etcher-util starts on Linux CI"
       hash: 20c3024e9d82d364f6cf0aafa2c16e4728f0fa92
       body: |

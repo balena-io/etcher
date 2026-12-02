@@ -3,6 +3,11 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 
+# v2.1.10
+## (2026-12-02)
+
+* patch: bump pkg node to 24.22.3 [Edwin Joassart]
+
 # v2.1.9
 ## (2026-10-22)
 
