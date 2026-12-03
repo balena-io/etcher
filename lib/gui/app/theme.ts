@@ -20,6 +20,8 @@ import { Theme } from 'rendition';
 export const colors = {
 	warmWhite: '#FBF4EE',
 	background: '#27212A',
+	// Hover for buttons and controls filled with `background`
+	backgroundHover: '#564D5A',
 	accent: {
 		secondary: '#FFCBE3',
 	},
@@ -28,7 +30,7 @@ export const colors = {
 		inverse: '#27212A',
 		subtlest: '#FBF4EE80',
 		link: '#06AEEF',
-		linkHover: '#00729F',
+		linkHover: '#82D2F2',
 	},
 	dark: {
 		foreground: '#fff',
@@ -60,7 +62,7 @@ export const colors = {
 	primary: {
 		foreground: '#27212A',
 		background: '#FFFFBC',
-		hover: '#FFE9A7',
+		hover: '#F2E376',
 		// Fallback for rendition's blue primary palette: `main` is the base of
 		// primary buttons and checkboxes, `dark` their hover. Our own rules
 		// override both, but anything that falls back would otherwise be blue.
@@ -120,14 +122,18 @@ export const theme = _.merge({}, Theme, {
 		disabled: {
 			opacity: 1,
 		},
+		// Sizing for buttons that don't look like text or links. Text-like and
+		// link-like buttons reset it (see styled-components.tsx).
 		extend: () => `
-			width: 200px;
 			font-size: 16px;
 			font-family: ${buttonFont};
 
 			&& {
-				width: 200px;
-				height: 48px;
+				width: auto;
+				min-width: 199px;
+				height: auto;
+				padding-top: 15px;
+				padding-bottom: 15px;
 			}
 
 			:disabled {

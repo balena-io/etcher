@@ -30,23 +30,82 @@ import {
 	Table as BaseTable,
 	Txt,
 } from 'rendition';
-import styled, { css } from 'styled-components';
+import styled, { createGlobalStyle, css } from 'styled-components';
 
 import { colors, theme } from './theme';
 
-export const ThemedProvider = (props: any) => (
-	<Provider theme={theme} {...props}></Provider>
+/**
+ * @summary Standard modal submit and cancel buttons (see withModalPrimaryButton
+ * and withModalCancelButton). Global because modals render in a portal.
+ */
+const ModalButtonStyles = createGlobalStyle`
+	.etcher-modal-submit.etcher-modal-submit.etcher-modal-submit,
+	.etcher-modal-cancel.etcher-modal-cancel.etcher-modal-cancel {
+		font-size: 14px;
+		font-weight: 600;
+		box-shadow: none;
+		opacity: 1;
+	}
+
+	.etcher-modal-submit.etcher-modal-submit.etcher-modal-submit {
+		background: ${colors.background};
+		border: 1px solid ${colors.background};
+		color: ${colors.warmWhite};
+
+		svg {
+			color: ${colors.warmWhite} !important;
+		}
+
+		&:enabled:hover,
+		&:enabled:active,
+		&:enabled:focus-visible {
+			background: ${colors.backgroundHover};
+			border-color: ${colors.backgroundHover};
+			color: ${colors.warmWhite};
+		}
+
+		/* The global disabled style (transparent, light text) suits the dark
+		   main page but hides the button on a light modal */
+		&:disabled {
+			background: ${colors.background};
+			color: ${colors.warmWhite};
+			opacity: 0.35;
+		}
+	}
+
+	.etcher-modal-cancel.etcher-modal-cancel.etcher-modal-cancel {
+		background: none;
+		border: 1px solid #27212a80;
+		color: ${colors.foreground.inverse};
+
+		&:enabled:hover,
+		&:enabled:active,
+		&:enabled:focus-visible {
+			background: none;
+			border-color: ${colors.foreground.inverse};
+			color: ${colors.foreground.inverse};
+		}
+	}
+`;
+
+export const ThemedProvider = ({ children, ...props }: any) => (
+	<Provider theme={theme} {...props}>
+		<ModalButtonStyles />
+		{children}
+	</Provider>
 );
 
 export const BaseButton = styled(Button)`
-	width: 200px;
-	height: 48px;
 	font-size: 16px;
 	border-radius: 0;
 
 	${(props: ButtonProps) =>
 		props.primary
 			? `
+		&&& {
+			font-size: 14px;
+		}
+
 		&&&:enabled,
 		&&&:enabled:focus {
 			background: ${colors.primary.background};
@@ -115,7 +174,9 @@ export const Link = styled((props) => (
 export const IconButton = styled((props) => <Button plain {...props} />)`
 	&&& {
 		width: 24px;
+		min-width: 0;
 		height: 24px;
+		padding: 0;
 		font-size: 24px;
 		color: ${colors.foreground.subtle};
 
@@ -133,13 +194,16 @@ export const StepButton = styled((props: ButtonProps) => (
 
 export const ChangeButton = styled(Button)`
 	&& {
-		/* Text button: body font, not the button font */
+		/* Link-like text button: body font, not the button font */
 		font-family: ${theme.font};
 		border-radius: 0;
 		color: ${colors.foreground.link};
 		padding: 0;
+		width: auto;
+		min-width: 0;
 		height: 18px;
 		font-size: 14px;
+		font-weight: 600;
 
 		&:enabled {
 			&:hover,
@@ -151,25 +215,38 @@ export const ChangeButton = styled(Button)`
 	}
 `;
 
-export const StepNameButton = styled(BaseButton)`
-	/* Text button: body font, not the button font */
-	&& {
-		font-family: ${theme.font};
+/**
+ * @summary Text button that isn't link-like (e.g. the shortened image name):
+ * button font (from the theme), subtle text, warm white on hover
+ */
+export const textButtonStyles = css`
+	/* No button sizing (min width, vertical padding) for text buttons */
+	&&& {
+		min-width: 0;
+		padding-top: 0;
+		padding-bottom: 0;
+		font-weight: 400;
+		font-size: 14px;
+		color: ${colors.foreground.subtle};
 	}
+
+	&&&:enabled:hover,
+	&&&:enabled:focus-visible,
+	&&&:enabled:active {
+		color: ${colors.warmWhite};
+	}
+`;
+
+export const StepNameButton = styled(BaseButton)`
+	${textButtonStyles}
 
 	display: inline-flex;
 	justify-content: center;
 	align-items: center;
 	width: 100%;
-	font-weight: normal;
-	color: ${colors.foreground.subtle};
 
-	&:enabled {
-		&:hover,
-		&:focus-visible,
-		&:active {
-			color: ${colors.foreground.subtle};
-		}
+	&&& {
+		height: 48px;
 	}
 `;
 
@@ -229,40 +306,24 @@ const withoutButtonVariant = ({
 }: ButtonProps = {}): ButtonProps => rest;
 
 /**
- * @summary Standard modal submit button: filled with foreground inverse.
- *
- * When disabled, keep that style but at reduced opacity: the global disabled
- * button style (transparent background, light text) is meant for the dark
- * main page and makes the button invisible on a light modal.
+ * @summary Standard modal submit button (styled by ModalButtonStyles)
  */
 const withModalPrimaryButton = (buttonProps?: ButtonProps): ButtonProps => {
 	const rest = withoutButtonVariant(buttonProps);
 	return {
 		...rest,
-		bg: colors.foreground.inverse,
-		style: {
-			...rest.style,
-			...(rest.disabled && {
-				background: colors.foreground.inverse,
-				color: '#ffffff',
-				opacity: 0.35,
-			}),
-		},
+		className: `${rest.className ?? ''} etcher-modal-submit`.trim(),
 	};
 };
 
 /**
- * @summary Standard modal cancel button: white with a foreground inverse
- * border
+ * @summary Standard modal cancel button (styled by ModalButtonStyles)
  */
 const withModalCancelButton = (buttonProps?: ButtonProps): ButtonProps => {
 	const rest = withoutButtonVariant(buttonProps);
 	return {
 		...rest,
-		style: {
-			...rest.style,
-			border: `solid 1px ${colors.foreground.inverse}`,
-		},
+		className: `${rest.className ?? ''} etcher-modal-cancel`.trim(),
 	};
 };
 

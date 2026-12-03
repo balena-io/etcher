@@ -19,8 +19,8 @@ import { Flex, Button, ProgressBar, Txt } from 'rendition';
 import { default as styled } from 'styled-components';
 
 import { fromFlashState } from '../../modules/progress-status';
-import { StepButton } from '../../styled-components';
-import { colors, theme } from '../../theme';
+import { StepButton, textButtonStyles } from '../../styled-components';
+import { colors } from '../../theme';
 import * as i18next from 'i18next';
 
 const FlashProgressBar = styled(ProgressBar)`
@@ -64,12 +64,7 @@ const CancelButton = styled(({ type, onClick, ...props }) => {
 		</Button>
 	);
 })`
-	font-weight: 600;
-
-	/* Text button: body font, not the button font */
-	&&& {
-		font-family: ${theme.font};
-	}
+	${textButtonStyles}
 
 	&&&,
 	&&&:hover,
@@ -77,8 +72,6 @@ const CancelButton = styled(({ type, onClick, ...props }) => {
 	&&&:active {
 		width: auto;
 		height: auto;
-		font-size: 14px;
-		color: ${colors.foreground.subtle};
 		background: none;
 		border: none;
 		box-shadow: none;
