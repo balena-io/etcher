@@ -55,17 +55,21 @@ export class ReducedFlashingInfos extends React.Component<ReducedFlashingInfosPr
 						style={{ marginRight: '9px' }}
 					/>
 					<Txt
+						color={colors.foreground.subtle}
 						style={{ marginRight: '9px' }}
 						tooltip={{ text: imageName, placement: 'right' }}
 					>
 						{middleEllipsis(imageName, 16)}
 					</Txt>
-					<Txt color={colors.foreground.subtle}>{this.props.imageSize}</Txt>
+					<Txt color={colors.foreground.subtlest}>{this.props.imageSize}</Txt>
 				</Flex>
 
 				<Flex>
 					<DriveSvg width="21px" height="21px" style={{ marginRight: '9px' }} />
-					<Txt tooltip={{ text: this.props.driveLabel, placement: 'right' }}>
+					<Txt
+						color={colors.foreground.subtle}
+						tooltip={{ text: this.props.driveLabel, placement: 'right' }}
+					>
 						{middleEllipsis(this.props.driveTitle, 16)}
 					</Txt>
 				</Flex>

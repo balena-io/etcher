@@ -18,6 +18,7 @@ import * as _ from 'lodash';
 import { Theme } from 'rendition';
 
 export const colors = {
+	warmWhite: '#FBF4EE',
 	background: '#27212A',
 	accent: {
 		secondary: '#FFCBE3',
@@ -25,7 +26,7 @@ export const colors = {
 	foreground: {
 		subtle: '#FBF4EEE5',
 		inverse: '#27212A',
-		muted: '#FBF4EE80',
+		subtlest: '#FBF4EE80',
 		link: '#06AEEF',
 		linkHover: '#00729F',
 	},

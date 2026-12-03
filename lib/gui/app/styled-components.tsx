@@ -180,7 +180,7 @@ export const Footer = styled(Txt)`
 `;
 
 export const DetailsText = (props: FlexProps) => (
-	<Flex alignItems="center" color={colors.foreground.muted} {...props} />
+	<Flex alignItems="center" color={colors.foreground.subtlest} {...props} />
 );
 
 const modalFooterShadowCss = css`

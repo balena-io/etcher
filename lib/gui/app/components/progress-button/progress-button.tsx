@@ -109,7 +109,12 @@ export class ProgressButton extends React.PureComponent<ProgressButtonProps> {
 						}}
 					>
 						<Flex>
-							<Txt color={colors.foreground.subtle}>{status}&nbsp;</Txt>
+							<Txt
+								color={colors.foreground.subtle}
+								style={{ fontWeight: 'normal' }}
+							>
+								{status}&nbsp;
+							</Txt>
 							<Txt color={colors.accent.secondary}>{position}</Txt>
 						</Flex>
 						{type && <CancelButton type={type} onClick={this.props.cancel} />}
