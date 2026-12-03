@@ -34,8 +34,7 @@ const config: ForgeConfig = {
 	packagerConfig: {
 		asar: true,
 		icon: './assets/icon',
-		executableName:
-			process.platform === 'linux' ? 'balena-etcher' : 'balenaEtcher',
+		executableName: process.platform === 'linux' ? 'etcher' : 'Etcher',
 		appBundleId: 'io.balena.etcher',
 		appCategoryType: 'public.app-category.developer-tools',
 		appCopyright: 'Copyright 2016-2026 Balena Ltd',
@@ -100,6 +99,8 @@ const config: ForgeConfig = {
 		// }),
 		new MakerRpm({
 			options: {
+				name: 'balena-etcher',
+				bin: 'etcher',
 				icon: './assets/icon.png',
 				categories: ['Utility'],
 				productDescription,
@@ -108,6 +109,8 @@ const config: ForgeConfig = {
 		}),
 		new MakerDeb({
 			options: {
+				name: 'balena-etcher',
+				bin: 'etcher',
 				icon: './assets/icon.png',
 				categories: ['Utility'],
 				section: 'utils',
@@ -144,19 +147,21 @@ const config: ForgeConfig = {
 	hooks: {
 		postPackage: async (_forgeConfig, options) => {
 			if (options.platform === 'linux') {
-				// symlink the etcher binary from balena-etcher to balenaEtcher to ensure compatibility with the wdio suite and the old name
-				await new Promise<void>((resolve, reject) => {
-					exec(
-						`ln -s "${options.outputPaths}/balena-etcher" "${options.outputPaths}/balenaEtcher"`,
-						(err) => {
-							if (err) {
-								reject(err);
-							} else {
-								resolve();
-							}
-						},
-					);
-				});
+				// symlink the old binary names to the current one for backwards compatibility
+				for (const legacyName of ['balena-etcher', 'balenaEtcher']) {
+					await new Promise<void>((resolve, reject) => {
+						exec(
+							`ln -s "${options.outputPaths}/etcher" "${options.outputPaths}/${legacyName}"`,
+							(err) => {
+								if (err) {
+									reject(err);
+								} else {
+									resolve();
+								}
+							},
+						);
+					});
+				}
 			}
 		},
 	},
