@@ -69,13 +69,13 @@ const config: ForgeConfig = {
 			...winSigningConfig,
 		}),
 		new MakerDMG({
-			background: './assets/dmg/background.tiff',
+			background: './assets/dmg/background.png',
 			icon: './assets/icon.icns',
 			iconSize: 110,
 			contents: ((opts: { appPath: string }) => {
 				return [
 					{ x: 140, y: 250, type: 'file', path: opts.appPath },
-					{ x: 415, y: 250, type: 'link', path: '/Applications' },
+					{ x: 404, y: 250, type: 'link', path: '/Applications' },
 				];
 			}) as any, // type of MakerDMGConfig omits `appPath`
 			additionalDMGOptions: {
