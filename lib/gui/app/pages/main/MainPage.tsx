@@ -21,7 +21,7 @@ import QuestionCircleSvg from '@fortawesome/fontawesome-free/svgs/solid/circle-q
 import * as path from 'path';
 import prettyBytes from 'pretty-bytes';
 import * as React from 'react';
-import { Alert, Flex, Link } from 'rendition';
+import { Alert, Flex } from 'rendition';
 import styled from 'styled-components';
 
 import FinishPage from '../../components/finish/finish';
@@ -37,6 +37,7 @@ import { open as openExternal } from '../../os/open-external/services/open-exter
 import {
 	IconButton as BaseIcon,
 	IconButton,
+	Link,
 	ThemedProvider,
 } from '../../styled-components';
 
@@ -46,7 +47,7 @@ import {
 } from '../../components/target-selector/target-selector';
 import { FlashStep } from './Flash';
 
-import EtcherSvg from '../../../assets/etcher.svg';
+import EtcherSvg from '../../../assets/etcher-logo-light.svg';
 import { SafeWebview } from '../../components/safe-webview/safe-webview';
 import { theme } from '../../theme';
 
@@ -98,6 +99,17 @@ const StepBorder = styled.div<{
 	margin-right: ${(props) => (props.left ? '-120px' : undefined)};
 	right: ${(props) => (props.right ? '-67px' : undefined)};
 	margin-left: ${(props) => (props.right ? '-120px' : undefined)};
+`;
+
+// Every step column has the same fixed width (the Flash step's is set via its
+// `width` prop), so the steps stay evenly spaced and the connecting lines
+// centered whatever the column shows (buttons, file name, drive name).
+const STEP_WIDTH = '200px';
+
+const StepColumn = styled(Flex)`
+	flex-shrink: 0;
+	justify-content: center;
+	width: ${STEP_WIDTH};
 `;
 
 const ANALYTICS_ALERT_VISIBILITY_KEY = 'analytics_alert_visible';
@@ -204,19 +216,23 @@ export class MainPage extends React.Component<
 				>
 					{notFlashingOrSplitView && (
 						<>
-							<SourceSelector
-								flashing={this.state.isFlashing}
-								hideAnalyticsAlert={this.hideAnalyticsAlert}
-							/>
+							<StepColumn>
+								<SourceSelector
+									flashing={this.state.isFlashing}
+									hideAnalyticsAlert={this.hideAnalyticsAlert}
+								/>
+							</StepColumn>
 							<Flex>
 								<StepBorder disabled={shouldDriveStepBeDisabled} left />
 							</Flex>
-							<TargetSelector
-								disabled={shouldDriveStepBeDisabled}
-								hasDrive={this.state.hasDrive}
-								flashing={this.state.isFlashing}
-								hideAnalyticsAlert={this.hideAnalyticsAlert}
-							/>
+							<StepColumn>
+								<TargetSelector
+									disabled={shouldDriveStepBeDisabled}
+									hasDrive={this.state.hasDrive}
+									flashing={this.state.isFlashing}
+									hideAnalyticsAlert={this.hideAnalyticsAlert}
+								/>
+							</StepColumn>
 							<Flex>
 								<StepBorder disabled={shouldFlashStepBeDisabled} right />
 							</Flex>
@@ -271,7 +287,7 @@ export class MainPage extends React.Component<
 					)}
 
 					<FlashStep
-						width={this.state.isWebviewShowing ? '220px' : '200px'}
+						width={this.state.isWebviewShowing ? '220px' : STEP_WIDTH}
 						goToSuccess={() => this.setState({ current: 'success' })}
 						shouldFlashStepBeDisabled={shouldFlashStepBeDisabled}
 						isFlashing={this.state.isFlashing}
@@ -285,7 +301,7 @@ export class MainPage extends React.Component<
 					/>
 				</Flex>
 				{this.state.analyticsAlertIsVisible && (
-					<Alert mt="18px" style={{ boxShadow: 'none', fontSize: '12px' }}>
+					<Alert mt="0" style={{ boxShadow: 'none', fontSize: '12px' }}>
 						<Flex alignItems="center" justifyContent="space-between">
 							<Flex flexDirection="column">
 								<div>
@@ -337,7 +353,7 @@ export class MainPage extends React.Component<
 				<Flex
 					justifyContent="space-between"
 					alignItems="center"
-					paddingTop="14px"
+					paddingTop="16px"
 					style={{
 						// Allow window to be dragged from header
 						// @ts-ignore
@@ -349,8 +365,7 @@ export class MainPage extends React.Component<
 					<Flex width="100%" />
 					<Flex width="100%" alignItems="center" justifyContent="center">
 						<EtcherSvg
-							width="123px"
-							height="22px"
+							width="72px"
 							style={{
 								cursor: 'pointer',
 							}}

@@ -29,15 +29,7 @@ import * as React from 'react';
 import { requestMetadata } from '../../app';
 
 import type { ButtonProps } from 'rendition';
-import {
-	Flex,
-	Modal as SmallModal,
-	Txt,
-	Card as BaseCard,
-	Input,
-	Spinner,
-	Link,
-} from 'rendition';
+import { Flex, Txt, Card as BaseCard, Input, Spinner } from 'rendition';
 import styled from 'styled-components';
 
 import * as errors from '../../../../shared/errors';
@@ -52,10 +44,13 @@ import * as osDialog from '../../os/dialog';
 import {
 	ChangeButton,
 	DetailsText,
+	Link,
 	Modal,
+	SmallModal,
 	StepButton,
 	StepNameButton,
 	ScrollableFlex,
+	subtleButtonStyles,
 } from '../../styled-components';
 import { colors } from '../../theme';
 import { middleEllipsis } from '../../utils/middle-ellipsis';
@@ -287,21 +282,17 @@ const FlowSelector = styled(
 		</StepButton>
 	),
 )`
-	border-radius: 24px;
-	color: rgba(255, 255, 255, 0.7);
+	${subtleButtonStyles}
 
-	:enabled:focus,
-	:enabled:focus svg {
-		color: ${colors.primary.foreground} !important;
-	}
-
-	:enabled:hover {
+	/* Keyboard focus only: a mouse click (or closing a modal) must not leave
+	   dark text on the dark background */
+	:enabled:focus-visible:not(:hover) {
 		background-color: ${colors.primary.background};
-		color: ${colors.primary.foreground};
+		color: ${colors.foreground.inverse};
 		font-weight: 600;
 
 		svg {
-			color: ${colors.primary.foreground} !important;
+			color: ${colors.foreground.inverse} !important;
 		}
 	}
 `;
@@ -701,7 +692,6 @@ export class SourceSelector extends React.Component<
 						done={() => {
 							this.setState({ warning: null });
 						}}
-						primaryButtonProps={{ warning: true, primary: false }}
 					>
 						<ModalText
 							dangerouslySetInnerHTML={{ __html: this.state.warning.message }}

@@ -16,17 +16,23 @@
 
 import * as React from 'react';
 
-import { BaseButton } from '../../styled-components';
+import styled from 'styled-components';
+
+import { BaseButton, subtleButtonStyles } from '../../styled-components';
 import * as i18next from 'i18next';
 
 export interface FlashAnotherProps {
 	onClick: () => void;
 }
 
+const FlashAnotherButton = styled(BaseButton)`
+	${subtleButtonStyles}
+`;
+
 export const FlashAnother = (props: FlashAnotherProps) => {
 	return (
-		<BaseButton primary onClick={props.onClick}>
+		<FlashAnotherButton plain onClick={props.onClick}>
 			{i18next.t('flash.another')}
-		</BaseButton>
+		</FlashAnotherButton>
 	);
 };

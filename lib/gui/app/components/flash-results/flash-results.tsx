@@ -19,7 +19,7 @@ import CheckCircleSvg from '@fortawesome/fontawesome-free/svgs/solid/circle-chec
 import TimesCircleSvg from '@fortawesome/fontawesome-free/svgs/solid/circle-xmark.svg';
 import * as React from 'react';
 import type { FlexProps, TableColumn } from 'rendition';
-import { Flex, Link, Txt } from 'rendition';
+import { Flex, Txt } from 'rendition';
 import styled from 'styled-components';
 
 import { progress } from '../../../../shared/messages';
@@ -30,7 +30,8 @@ import { getDrives } from '../../models/available-drives';
 import { resetState } from '../../models/flash-state';
 import * as selection from '../../models/selection-state';
 import { middleEllipsis } from '../../utils/middle-ellipsis';
-import { Modal, Table } from '../../styled-components';
+import { Link, Modal, Table } from '../../styled-components';
+import { colors } from '../../theme';
 import * as i18next from 'i18next';
 
 const ErrorsTable = styled((props) => <Table<FlashError> {...props} />)`
@@ -152,7 +153,7 @@ export function FlashResults({
 					alignItems="center"
 					mt="50px"
 					mb="32px"
-					color="#7e8085"
+					color={colors.foreground.subtle}
 					flexDirection="column"
 				>
 					<FlashSvg width="40px" height="40px" className="disabled" />
@@ -168,9 +169,11 @@ export function FlashResults({
 						? i18next.t('flash.flashFailed')
 						: i18next.t('flash.flashCompleted')}
 				</Txt>
-				{skip ? <Txt color="#7e8085">{i18next.t('flash.skip')}</Txt> : null}
+				{skip ? (
+					<Txt color={colors.foreground.subtle}>{i18next.t('flash.skip')}</Txt>
+				) : null}
 			</Flex>
-			<Flex flexDirection="column" color="#7e8085">
+			<Flex flexDirection="column" color={colors.foreground.subtle}>
 				{results.devices.successful !== 0 ? (
 					<Flex alignItems="center">
 						<CircleSvg width="14px" fill="#1ac135" />

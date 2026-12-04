@@ -23,6 +23,7 @@ import { version, packageType } from '../../../../../package.json';
 import * as settings from '../../models/settings';
 import { open as openExternal } from '../../os/open-external/services/open-external';
 import { Modal } from '../../styled-components';
+import { colors } from '../../theme';
 import * as i18next from 'i18next';
 import { etcherProInfo } from '../../utils/etcher-pro-specific';
 
@@ -131,7 +132,7 @@ export function SettingsModal({ toggleModal }: SettingsModalProps) {
 				<Flex
 					mt={18}
 					alignItems="center"
-					color="#00aeef"
+					color={colors.foreground.link}
 					style={{
 						width: 'fit-content',
 						cursor: 'pointer',
@@ -148,7 +149,9 @@ export function SettingsModal({ toggleModal }: SettingsModalProps) {
 						fill="currentColor"
 						style={{ marginRight: 8 }}
 					/>
-					<Txt style={{ borderBottom: '1px solid #00aeef' }}>{version}</Txt>
+					<Txt style={{ borderBottom: `1px solid ${colors.foreground.link}` }}>
+						{version}
+					</Txt>
 				</Flex>
 			</Flex>
 		</Modal>
