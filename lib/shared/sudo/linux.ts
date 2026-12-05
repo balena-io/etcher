@@ -75,10 +75,10 @@ export async function sudo(
 	elevateProcess.stdout.on('data', (data) => {
 		// console.log(`stdout: ${data.toString()}`);
 		if (data.toString().includes(SUCCESSFUL_AUTH_MARKER)) {
-			// if the first data comming out of the sudo command is the expected marker we resolve the promise
+			// if the first data coming out of the sudo command is the expected marker we resolve the promise
 			elevated = 'granted';
 		} else {
-			// if the first data comming out of the sudo command is not the expected marker we reject the promise
+			// if the first data coming out of the sudo command is not the expected marker we reject the promise
 			elevated = 'refused';
 		}
 	});
@@ -95,7 +95,7 @@ export async function sudo(
 			}
 		}, 300);
 
-		// if the elevation didn't occured in 30 seconds we reject the promise
+		// if the elevation didn't occurred in 30 seconds we reject the promise
 		setTimeout(() => {
 			clearInterval(checkElevation);
 			reject(new Error('Elevation timeout'));
