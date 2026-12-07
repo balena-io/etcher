@@ -21,7 +21,7 @@ import QuestionCircleSvg from '@fortawesome/fontawesome-free/svgs/solid/circle-q
 import * as path from 'path';
 import prettyBytes from 'pretty-bytes';
 import * as React from 'react';
-import { Alert, Flex, Link } from 'rendition';
+import { Alert, Flex } from 'rendition';
 import styled from 'styled-components';
 
 import FinishPage from '../../components/finish/finish';
@@ -37,6 +37,7 @@ import { open as openExternal } from '../../os/open-external/services/open-exter
 import {
 	IconButton as BaseIcon,
 	IconButton,
+	Link,
 	ThemedProvider,
 } from '../../styled-components';
 
@@ -46,7 +47,7 @@ import {
 } from '../../components/target-selector/target-selector';
 import { FlashStep } from './Flash';
 
-import EtcherSvg from '../../../assets/etcher.svg';
+import EtcherSvg from '../../../assets/etcher-logo-light.svg';
 import { SafeWebview } from '../../components/safe-webview/safe-webview';
 import { theme } from '../../theme';
 
@@ -285,7 +286,7 @@ export class MainPage extends React.Component<
 					/>
 				</Flex>
 				{this.state.analyticsAlertIsVisible && (
-					<Alert mt="18px" style={{ boxShadow: 'none', fontSize: '12px' }}>
+					<Alert mt="0" style={{ boxShadow: 'none', fontSize: '12px' }}>
 						<Flex alignItems="center" justifyContent="space-between">
 							<Flex flexDirection="column">
 								<div>
@@ -337,7 +338,7 @@ export class MainPage extends React.Component<
 				<Flex
 					justifyContent="space-between"
 					alignItems="center"
-					paddingTop="14px"
+					paddingTop="16px"
 					style={{
 						// Allow window to be dragged from header
 						// @ts-ignore
@@ -349,8 +350,7 @@ export class MainPage extends React.Component<
 					<Flex width="100%" />
 					<Flex width="100%" alignItems="center" justifyContent="center">
 						<EtcherSvg
-							width="123px"
-							height="22px"
+							width="72px"
 							style={{
 								cursor: 'pointer',
 							}}

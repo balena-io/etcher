@@ -9,6 +9,6 @@ jobs:
       - uses: vedantmgoyal2009/winget-releaser@v2
         with:
           identifier: Balena.Etcher
-          # matches something like "balenaEtcher-1.19.0.Setup.exe"
-          installers-regex: 'balenaEtcher-[\d.-]+\.Setup.exe$'
+          # matches something like "Etcher-2.1.10.Setup.exe"
+          installers-regex: 'Etcher-[\d.-]+\.Setup.exe$'
           token: ${{ secrets.WINGET_PAT }}

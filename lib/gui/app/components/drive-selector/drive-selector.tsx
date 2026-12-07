@@ -19,7 +19,7 @@ import ChevronDownSvg from '@fortawesome/fontawesome-free/svgs/solid/chevron-dow
 import type * as sourceDestination from 'etcher-sdk/build/source-destination/';
 import * as React from 'react';
 import type { ModalProps, TableColumn } from 'rendition';
-import { Flex, Txt, Badge, Link } from 'rendition';
+import { Flex, Txt, Badge } from 'rendition';
 import styled from 'styled-components';
 
 import type {
@@ -39,7 +39,7 @@ import { store } from '../../models/store';
 import { logException } from '../../modules/analytics';
 import { open as openExternal } from '../../os/open-external/services/open-external';
 import type { GenericTableProps } from '../../styled-components';
-import { Alert, Modal, Table } from '../../styled-components';
+import { Alert, Link, Modal, Table } from '../../styled-components';
 
 import type { SourceMetadata } from '../../../../shared/typings/source-selector';
 import { middleEllipsis } from '../../utils/middle-ellipsis';
@@ -389,7 +389,6 @@ export class DriveSelector extends React.Component<
 		const numberOfHiddenSystemDrives =
 			numberOfSystemDrives - numberOfDisplayedSystemDrives;
 		const hasSystemDrives = selectedList.filter(isSystemDrive).length;
-		const showWarnings = this.props.showWarnings && hasSystemDrives;
 
 		return (
 			<Modal
@@ -413,8 +412,6 @@ export class DriveSelector extends React.Component<
 				done={() => done(selectedList)}
 				action={i18next.t('drives.select', { select: selectedList.length })}
 				primaryButtonProps={{
-					primary: !showWarnings,
-					warning: showWarnings,
 					disabled: !hasAvailableDrives(),
 				}}
 				{...props}

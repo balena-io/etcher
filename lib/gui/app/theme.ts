@@ -18,6 +18,20 @@ import * as _ from 'lodash';
 import { Theme } from 'rendition';
 
 export const colors = {
+	warmWhite: '#FBF4EE',
+	background: '#27212A',
+	// Hover for buttons and controls filled with `background`
+	backgroundHover: '#564D5A',
+	accent: {
+		secondary: '#FFCBE3',
+	},
+	foreground: {
+		subtle: '#FBF4EEE5',
+		inverse: '#27212A',
+		subtlest: '#FBF4EE80',
+		link: '#06AEEF',
+		linkHover: '#82D2F2',
+	},
 	dark: {
 		foreground: '#fff',
 		background: '#4d5057',
@@ -26,8 +40,8 @@ export const colors = {
 			background: '#64686a',
 		},
 		disabled: {
-			foreground: '#787c7f',
-			background: '#3a3c41',
+			foreground: '#FBF4EE59',
+			background: 'transparent',
 		},
 	},
 	light: {
@@ -46,8 +60,19 @@ export const colors = {
 		background: '#ececec',
 	},
 	primary: {
-		foreground: '#fff',
-		background: '#00aeef',
+		foreground: '#27212A',
+		background: '#FFFFBC',
+		hover: '#F2E376',
+		// Fallback for rendition's blue primary palette: `main` is the base of
+		// primary buttons and checkboxes, `dark` their hover. Our own rules
+		// override both, but anything that falls back would otherwise be blue.
+		main: '#FFFFBC',
+		dark: '#FFFFBC',
+	},
+	// Default dark text used by rendition (modal text, outline/Cancel buttons,
+	// empty-list labels). Rendition's own default is the old blue #2A506F.
+	text: {
+		main: '#27212A',
 	},
 	secondary: {
 		foreground: '#000',
@@ -68,7 +93,9 @@ export const colors = {
 	},
 };
 
-const font = 'SourceSansPro';
+const font = "'Funnel Sans', sans-serif";
+// Buttons use Funnel Display, except text buttons (see styled-components.tsx)
+export const buttonFont = "'Funnel Display', sans-serif";
 
 export const theme = _.merge({}, Theme, {
 	colors,
@@ -90,18 +117,23 @@ export const theme = _.merge({}, Theme, {
 	button: {
 		border: {
 			width: '0',
-			radius: '24px',
+			radius: '0',
 		},
 		disabled: {
 			opacity: 1,
 		},
+		// Sizing for buttons that don't look like text or links. Text-like and
+		// link-like buttons reset it (see styled-components.tsx).
 		extend: () => `
-			width: 200px;
 			font-size: 16px;
+			font-family: ${buttonFont};
 
 			&& {
-				width: 200px;
-				height: 48px;
+				width: auto;
+				min-width: 199px;
+				height: auto;
+				padding-top: 15px;
+				padding-bottom: 15px;
 			}
 
 			:disabled {
@@ -115,6 +147,17 @@ export const theme = _.merge({}, Theme, {
 				}
 			}
 		`,
+	},
+	checkBox: {
+		// Toggle knob (checked and unchecked). Rendition computes these from
+		// its own blue primary, so they must be set here explicitly.
+		color: colors.background,
+		toggle: {
+			color: {
+				dark: colors.background,
+				light: colors.background,
+			},
+		},
 	},
 	layer: {
 		extend: () => `

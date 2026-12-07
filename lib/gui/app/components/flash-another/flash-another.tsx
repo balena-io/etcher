@@ -16,7 +16,7 @@
 
 import * as React from 'react';
 
-import { BaseButton } from '../../styled-components';
+import { StepButton } from '../../styled-components';
 import * as i18next from 'i18next';
 
 export interface FlashAnotherProps {
@@ -25,8 +25,8 @@ export interface FlashAnotherProps {
 
 export const FlashAnother = (props: FlashAnotherProps) => {
 	return (
-		<BaseButton primary onClick={props.onClick}>
+		<StepButton primary onClick={props.onClick}>
 			{i18next.t('flash.another')}
-		</BaseButton>
+		</StepButton>
 	);
 };
