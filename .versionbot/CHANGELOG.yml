@@ -1,4 +1,16 @@
 - commits:
+    - subject: "patch: reskin following new bran"
+      hash: d6b6014d69dca8b71c7f2650277cad9c1e2483a5
+      body: ""
+      footer:
+        Co-authored-by: myarmolinsky <yarmolinskymatthew@gmail.com>
+        co-authored-by: myarmolinsky <yarmolinskymatthew@gmail.com>
+      author: Edwin Joassart
+      nested: []
+  version: 2.1.12
+  title: ""
+  date: 2026-12-07T13:47:32.065Z
+- commits:
     - subject: icons
       hash: 0fba0e0f8ab2ecab43b0bcd3c74871db43cd8c4f
       body: ""

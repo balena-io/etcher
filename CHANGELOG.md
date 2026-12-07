@@ -3,6 +3,11 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 
+# v2.1.12
+## (2026-12-07)
+
+* patch: reskin following new bran [Edwin Joassart]
+
 # v2.1.11
 ## (2026-12-07)
 
