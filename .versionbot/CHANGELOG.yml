@@ -1,4 +1,64 @@
 - commits:
+    - subject: icons
+      hash: 0fba0e0f8ab2ecab43b0bcd3c74871db43cd8c4f
+      body: ""
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Matthew Yarmolinsky
+      nested: []
+    - subject: dmg background
+      hash: 488bbe9456a0b425015eae41a5208359f7202538
+      body: ""
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Matthew Yarmolinsky
+      nested: []
+    - subject: styling adjustments
+      hash: 357e75a89861e790fab6f84b7c9c96a82a8fadd6
+      body: ""
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Matthew Yarmolinsky
+      nested: []
+    - subject: styling
+      hash: 5ac94f57ba82b3549a8c2cd2eff6cf0623031528
+      body: ""
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Matthew Yarmolinsky
+      nested: []
+    - subject: font
+      hash: 24270071c2e2e79ede0d4dc054a582e62b8f930c
+      body: ""
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Matthew Yarmolinsky
+      nested: []
+    - subject: styling
+      hash: 906befddc381501acea003b5437ee088bf88b6c8
+      body: ""
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Matthew Yarmolinsky
+      nested: []
+    - subject: naming
+      hash: ae3b7aff9e7fd1ebbc7b5510babb8a8acc74e687
+      body: ""
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Matthew Yarmolinsky
+      nested: []
+  version: 2.1.11
+  title: ""
+  date: 2026-12-07T12:11:25.301Z
+- commits:
     - subject: "patch: bump pkg node to 24.22.3"
       hash: c741cf9daa50fd439b53cd752c3c4be4784374b6
       body: ""

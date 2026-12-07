@@ -3,6 +3,17 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 
+# v2.1.11
+## (2026-12-07)
+
+* icons [Matthew Yarmolinsky]
+* dmg background [Matthew Yarmolinsky]
+* styling adjustments [Matthew Yarmolinsky]
+* styling [Matthew Yarmolinsky]
+* font [Matthew Yarmolinsky]
+* styling [Matthew Yarmolinsky]
+* naming [Matthew Yarmolinsky]
+
 # v2.1.10
 ## (2026-12-02)
 
