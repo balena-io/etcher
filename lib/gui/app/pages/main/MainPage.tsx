@@ -101,6 +101,17 @@ const StepBorder = styled.div<{
 	margin-left: ${(props) => (props.right ? '-120px' : undefined)};
 `;
 
+// Every step column has the same fixed width (the Flash step's is set via its
+// `width` prop), so the steps stay evenly spaced and the connecting lines
+// centered whatever the column shows (buttons, file name, drive name).
+const STEP_WIDTH = '200px';
+
+const StepColumn = styled(Flex)`
+	flex-shrink: 0;
+	justify-content: center;
+	width: ${STEP_WIDTH};
+`;
+
 const ANALYTICS_ALERT_VISIBILITY_KEY = 'analytics_alert_visible';
 
 interface MainPageStateFromStore {
@@ -205,19 +216,23 @@ export class MainPage extends React.Component<
 				>
 					{notFlashingOrSplitView && (
 						<>
-							<SourceSelector
-								flashing={this.state.isFlashing}
-								hideAnalyticsAlert={this.hideAnalyticsAlert}
-							/>
+							<StepColumn>
+								<SourceSelector
+									flashing={this.state.isFlashing}
+									hideAnalyticsAlert={this.hideAnalyticsAlert}
+								/>
+							</StepColumn>
 							<Flex>
 								<StepBorder disabled={shouldDriveStepBeDisabled} left />
 							</Flex>
-							<TargetSelector
-								disabled={shouldDriveStepBeDisabled}
-								hasDrive={this.state.hasDrive}
-								flashing={this.state.isFlashing}
-								hideAnalyticsAlert={this.hideAnalyticsAlert}
-							/>
+							<StepColumn>
+								<TargetSelector
+									disabled={shouldDriveStepBeDisabled}
+									hasDrive={this.state.hasDrive}
+									flashing={this.state.isFlashing}
+									hideAnalyticsAlert={this.hideAnalyticsAlert}
+								/>
+							</StepColumn>
 							<Flex>
 								<StepBorder disabled={shouldFlashStepBeDisabled} right />
 							</Flex>
@@ -272,7 +287,7 @@ export class MainPage extends React.Component<
 					)}
 
 					<FlashStep
-						width={this.state.isWebviewShowing ? '220px' : '200px'}
+						width={this.state.isWebviewShowing ? '220px' : STEP_WIDTH}
 						goToSuccess={() => this.setState({ current: 'success' })}
 						shouldFlashStepBeDisabled={shouldFlashStepBeDisabled}
 						isFlashing={this.state.isFlashing}

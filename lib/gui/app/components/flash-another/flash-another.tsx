@@ -23,6 +23,10 @@ export interface FlashAnotherProps {
 	onClick: () => void;
 }
 
+const FlashAnotherButton = styled(BaseButton)`
+	${subtleButtonStyles}
+`;
+
 export const FlashAnother = (props: FlashAnotherProps) => {
 	return (
 		<StepButton primary onClick={props.onClick}>
