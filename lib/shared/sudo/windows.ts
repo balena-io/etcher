@@ -81,7 +81,7 @@ export async function sudo(
 				}
 			}, 300);
 
-			// if the elevation didn't occurred in 30 seconds we reject the promise
+			// if the elevation didn't occur in 30 seconds we reject the promise
 			setTimeout(() => {
 				clearInterval(checkElevation);
 				reject(new Error('Elevation timeout'));
