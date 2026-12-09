@@ -104,7 +104,10 @@
     "xvfb-maybe": "^0.2.1"
   },
   "overrides": {
-    "@electron/node-gyp": "npm:node-gyp@^12.4.0"
+    "@electron/node-gyp": "npm:node-gyp@^12.4.0",
+    "lzma-native": {
+      "node-addon-api": "^8.9.2"
+    }
   },
   "hostDependencies": {
     "debian": [
