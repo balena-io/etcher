@@ -29,5 +29,13 @@ for i in $(seq 0 255); do [ -e "/dev/loop$i" ] || mknod -m 660 "/dev/loop$i" b 7
 section "build"
 cargo build -q -p etcher-cli
 
+# The pkexec exit-code mapping (apps/etcher-cli/src/elevate.rs) doesn't need
+# the `gui` feature to compile or run — it's gated on `target_os = "linux"`
+# only — so this doesn't need the GUI's own Linux system dependencies
+# (X11/Wayland/GTK dev headers for eframe/rfd) just to check it; building
+# `--features gui` for real on Linux is a separate, not-yet-done check.
+section "unit tests (including the pkexec exit-code mapping, real processes, no polkit needed)"
+cargo test -q -p etcher-cli --lib
+
 section "e2e: loop-device flash and clone"
 cargo test -q -p etcher-cli --test e2e_linux_flash -- --ignored --test-threads=1 --nocapture

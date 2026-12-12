@@ -1,6 +1,6 @@
 # Container checks
 
-Build and test Carver on Linux, and cross-check the Windows build, from any
+Build and test Etcher on Linux, and cross-check the Windows build, from any
 machine with Docker. Each script runs inside a `rust:1-bookworm` container,
 with the repository mounted read-only at `/src` and this folder at `/check`:
 

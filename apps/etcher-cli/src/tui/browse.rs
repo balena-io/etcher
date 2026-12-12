@@ -242,15 +242,13 @@ impl Browser {
         };
         let filter_line = match &self.error {
             Some(e) => Line::from(e.as_str().red()),
-            None if self.filter.is_empty() => {
-                Line::from(
-                    format!(
-                        "Type to filter or paste a path{} · showing {hint}",
-                        if self.allow_url { " or URL" } else { "" }
-                    )
-                    .dark_gray(),
+            None if self.filter.is_empty() => Line::from(
+                format!(
+                    "Type to filter or paste a path{} · showing {hint}",
+                    if self.allow_url { " or URL" } else { "" }
                 )
-            }
+                .dark_gray(),
+            ),
             None => Line::from(vec![
                 Span::raw("› "),
                 Span::raw(self.filter.as_str()).bold(),

@@ -1,0 +1,85 @@
+---
+source: apps/etcher-cli/src/gui/snapshot_tests.rs
+assertion_line: 226
+expression: dump
+---
+Window
+  GenericContainer
+    Pane
+      GenericContainer
+        GenericContainer
+        GenericContainer
+          GenericContainer
+        GenericContainer
+          GenericContainer
+            Unknown [696,16 32x32]
+        GenericContainer
+          GenericContainer
+            GenericContainer
+              Label "etcher-test.img" [111,234 87x16]
+                TextRun "etcher-test.img" [111,234 87x16]
+              Link "Cancel" [135,253 39x16]
+                TextRun "Cancel" [135,253 39x16]
+              Label "5.0 MB" [135,272 39x16]
+                TextRun "5.0 MB" [135,272 39x16]
+          GenericContainer
+            GenericContainer
+              Button "Select target" [301,234 199x51]
+          GenericContainer
+            GenericContainer
+              Button "Flash!" [546,234 199x51] (disabled)
+  Window "Select target" [40,56 720x384]
+    GenericContainer
+      GenericContainer
+        GenericContainer
+          GenericContainer
+            GenericContainer
+              GenericContainer
+                GenericContainer
+                  GenericContainer
+                    GenericContainer
+                      CheckBox "Select all" [60,85 18x18] (toggled=True)
+                      Unknown [60,84 36x20]
+                    GenericContainer
+                      Label "Name" [108,86 37x16]
+                        TextRun "Name" [108,86 37x16]
+                      Unknown [108,84 296x20]
+                    GenericContainer
+                      Label "Size" [412,86 25x16]
+                        TextRun "Size" [412,86 25x16]
+                      Unknown [412,84 97x20]
+                    GenericContainer
+                      Label "Location" [517,86 54x16]
+                        TextRun "Location" [517,86 54x16]
+                      Unknown [517,84 97x20]
+                    GenericContainer
+                      Label [621,86 0x16]
+                        TextRun "" [621,86 0x16]
+                      Unknown [621,84 155x20]
+                    GenericContainer
+                      CheckBox "Select drive" [60,121 18x18] (toggled=True)
+                      Unknown [60,120 36x20]
+                    GenericContainer
+                      GenericContainer
+                        Label "SanDisk Ultra" [108,122 78x16]
+                          TextRun "SanDisk Ultra" [108,122 78x16]
+                      Unknown [108,120 296x20]
+                    GenericContainer
+                      Label "32.0 GB" [412,122 45x16]
+                        TextRun "32.0 GB" [412,122 45x16]
+                      Unknown [412,120 97x20]
+                    GenericContainer
+                      Label "/dev/disk4" [517,122 60x16]
+                        TextRun "/dev/disk4" [517,122 60x16]
+                      Unknown [517,120 97x20]
+                    GenericContainer
+                      GenericContainer
+                      Unknown [621,120 155x20]
+                GenericContainer
+                  Image [60,163 12x12]
+                  Link "Show 1 hidden" [80,161 86x16]
+                    TextRun "Show 1 hidden" [80,161 86x16]
+              GenericContainer
+                Button "Cancel" [198,368 190x42]
+              GenericContainer
+                Button "Select 1" [412,368 190x42]

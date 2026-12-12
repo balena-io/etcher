@@ -14,9 +14,13 @@ path = "src/main.rs"
 default = ["tui"]
 # The interactive terminal UI (bare `etcher`).
 tui = ["dep:ratatui", "dep:windows-sys"]
-# `etcher gui`: a native egui window replicating Etcher's look (design only;
-# none of Etcher's own code). Shares the TUI's helper/elevation/IPC plumbing.
-gui = ["dep:eframe", "dep:egui", "dep:rfd"]
+# `etcher gui`: a native egui window replicating Etcher's look — no Etcher
+# code, but (the user's call, 2026-12-08) real Etcher/FontAwesome icon and
+# font assets, see src/gui/mod.rs's module doc and NOTICE. Shares the TUI's
+# helper/elevation/IPC plumbing, including `windows-sys` for its own
+# UAC-elevated helper spawn on Windows (via the shared `elevate` module) —
+# needed even with `tui` off.
+gui = ["dep:eframe", "dep:egui", "dep:egui_extras", "dep:rfd", "dep:windows-sys"]
 
 [dependencies]
 etcher-core.workspace = true
@@ -24,8 +28,35 @@ etcher-drives.workspace = true
 etcher-flash.workspace = true
 etcher-image.workspace = true
 clap.workspace = true
-eframe = { version = "0.37", optional = true }
+# `default-features = false` + `glow` instead of eframe's own default
+# (which includes `wgpu`): this is a plain static window with no shader
+# work, and `wgpu` alone pulls in `wgpu-core`/`wgpu-hal`/`wgpu-naga-bridge`/
+# `raw-window-metal`/`objc2-metal` — a large share of this crate's own
+# contribution to the workspace's long, duplicate-heavy dependency tree
+# (`cargo tree --duplicates --features gui`; see CLAUDE.md's build-cache
+# note for the rest of that investigation). `glow` (OpenGL) is eframe's
+# other first-class native backend and needs no shader cross-compilation
+# machinery, at the cost of needing a GPU with OpenGL support — true of
+# every realistic target here. The rest of eframe's own `default` list is
+# kept as-is.
+eframe = { version = "0.37", optional = true, default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "links",
+    "system_fonts",
+    "wayland",
+    "web_screen_reader",
+    "x11",
+] }
 egui = { version = "0.37", optional = true }
+# Only for its SVG image loader (`install_image_loaders`, backed by `resvg`):
+# egui itself can't rasterize the real Etcher/FontAwesome SVG assets this
+# embeds without it.
+egui_extras = { version = "0.37", optional = true, default-features = false, features = [
+    "svg",
+] }
 indicatif.workspace = true
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"], optional = true }
 rfd = { version = "0.18", optional = true }
@@ -38,11 +69,32 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+# GUI visual regression testing, two tiers (see src/gui/snapshot_tests.rs and
+# src/gui/pixel_tests.rs):
+# - `insta` + a hand-written AccessKit tree dump: headless, no GPU/display
+#   needed, runs anywhere `cargo test --features gui` does (confirmed in the
+#   Claude Code sandbox, which has neither) — catches structural regressions
+#   (a widget/label disappearing, wrong enabled state, a moved rect).
+# - `egui_kittest` (with its `wgpu` renderer) for real pixel-diff snapshots:
+#   needs an actual GPU adapter (confirmed absent in that sandbox: "No
+#   adapter found"), so it's CI/manual-before-push only, same honesty rule
+#   as the rest of this crate's hardware-dependent tests.
+# Both are unconditional dev-dependencies, not gated by the `gui` feature:
+# Cargo dev-dependencies can't be marked `optional`, and `#[cfg]`-gating the
+# test module in source doesn't stop Cargo compiling the crate either way
+# (checked empirically) — so a plain `--no-default-features` build's
+# `cargo test` pays a small, fixed compile cost for these even though it
+# never touches the GUI. Accepted deliberately
+# (2026-12-09): the alternative (a separate workspace crate with its own
+# `pub` surface into `App`) is a bigger lift than this warrants yet.
+insta = "1"
+egui_kittest = { version = "0.37", features = ["eframe", "wgpu", "snapshot"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# The administrator (UAC) prompt for the TUI's flash helper.
+# The administrator (UAC) prompt for the elevated flash helper, shared by
+# the terminal UI and the GUI (see apps/etcher-cli/src/elevate.rs).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", optional = true, features = [
     "Win32_Foundation",

@@ -4,6 +4,8 @@
 //! and exit codes are stable (see [`Exit`]). Run without a command in a
 //! terminal, it opens the interactive terminal UI ([`tui`]).
 
+mod elevate;
+mod flash_client;
 mod fmt;
 #[cfg(feature = "gui")]
 mod gui;

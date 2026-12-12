@@ -1,0 +1,55 @@
+---
+source: apps/etcher-cli/src/gui/snapshot_tests.rs
+assertion_line: 265
+expression: dump
+---
+Window
+  GenericContainer
+    Pane
+      GenericContainer
+        GenericContainer
+        GenericContainer
+          GenericContainer
+        GenericContainer
+          GenericContainer
+            Unknown [696,16 32x32]
+        GenericContainer
+          GenericContainer
+            GenericContainer
+              GenericContainer
+                GenericContainer
+                Label "etcher-test.img" [113,191 87x16]
+                  TextRun "etcher-test.img" [112,191 87x16]
+                Label "Flash Failed." [91,242 130x30]
+                  TextRun "Flash Failed." [91,242 130x30]
+                Label "destination is a system drive" [75,292 162x16]
+                  TextRun "destination is a system drive" [75,292 162x16]
+                Button "Flash another" [57,343 199x51]
+          GenericContainer
+            GenericContainer
+              GenericContainer
+                GenericContainer
+                  GenericContainer
+                    GenericContainer
+                      GenericContainer
+                        Label "Task" [414,123 26x16]
+                          TextRun "Task" [414,123 26x16]
+                      Label "Solution" [637,123 48x16]
+                        TextRun "Solution" [637,123 48x16]
+                      GenericContainer
+                        Label "Flash device" [414,159 71x16]
+                          TextRun "Flash device" [414,159 71x16]
+                      Label "Etcher" [637,155 56x23]
+                        TextRun "Etcher" [637,155 56x23]
+                      GenericContainer
+                        Label "Update and manage devices" [414,196 164x16]
+                          TextRun "Update and manage devices" [414,196 164x16]
+                      Label "balena" [637,192 59x23]
+                        TextRun "balena" [637,192 59x23]
+                Label "Etcher is just one tool in your kit" [378,266 334x28]
+                  TextRun "Etcher is just one tool in your kit" [378,266 334x28]
+                Label "We also build tools to deploy, manage, and remotely update fleets of small devices at any scale. Provision, deploy, manage, update and maintain with Balena." [334,311 421x54]
+                  TextRun "We also build tools to deploy, manage, and remotely update fleets of " [334,311 421x18]
+                  TextRun "small devices at any scale. Provision, deploy, manage, update and " [343,329 404x18]
+                  TextRun "maintain with Balena." [478,347 133x18]
+                Unknown [470,388 150x46]
