@@ -232,9 +232,21 @@ fn main() -> ExitCode {
 }
 
 /// Bare `etcher`: the terminal UI when a person is at a terminal; otherwise
-/// a usage error (exit 2), so scripts and agents never land in a UI.
-#[cfg_attr(not(feature = "tui"), allow(unused_variables))]
+/// a usage error (exit 2), so scripts and agents never land in a UI. One
+/// narrow exception (2026-12-11, packaging work): a double-clicked
+/// `Etcher.app` on macOS launches with no arguments and no TTY on stdin or
+/// stdout either, so without this it would hit the usage-error branch below
+/// and quit instantly — the window would never open. Detected by path
+/// (`current_exe()` inside `*.app/Contents/MacOS/`), not by TTY-ness, since
+/// a bundle launch has none; everything else (CLI commands, `etcher tui`,
+/// `etcher gui`, piping bare `etcher` from a script) is unaffected, since
+/// none of those run from inside an app bundle's own executable path.
+#[cfg_attr(not(any(feature = "tui", feature = "gui")), allow(unused_variables))]
 fn no_command(cli: &Cli) -> ExitCode {
+    #[cfg(feature = "gui")]
+    if running_from_macos_app_bundle() {
+        return finish(cli, gui::run(None));
+    }
     #[cfg(feature = "tui")]
     if !cli.json && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
         init_logging(cli.verbose, Some(&tui::log_path()));
@@ -246,6 +258,20 @@ fn no_command(cli: &Cli) -> ExitCode {
             "a command is required (the terminal UI opens only in a terminal)",
         )
         .exit()
+}
+
+/// True only when this binary's own path is inside an `Etcher.app`'s
+/// `Contents/MacOS/`, i.e. it was launched as a packaged macOS app (a
+/// double-click, Spotlight, `open -a Etcher`, a Dock icon — none of which
+/// can pass `gui` as an argument, unlike a Linux `.desktop` `Exec=` line or
+/// a Windows shortcut's `Arguments=`). Never true for a plain `cargo run`
+/// or a CLI invocation elsewhere on disk.
+#[cfg(feature = "gui")]
+fn running_from_macos_app_bundle() -> bool {
+    cfg!(target_os = "macos")
+        && std::env::current_exe()
+            .ok()
+            .is_some_and(|path| path.to_string_lossy().contains(".app/Contents/MacOS/"))
 }
 
 fn finish(cli: &Cli, result: Result<Exit, EtcherError>) -> ExitCode {

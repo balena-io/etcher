@@ -1421,7 +1421,7 @@ checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 
 [[package]]
 name = "etcher-cli"
-version = "0.1.0"
+version = "2.1.12"
 dependencies = [
  "clap",
  "eframe",
@@ -1448,7 +1448,7 @@ dependencies = [
 
 [[package]]
 name = "etcher-core"
-version = "0.1.0"
+version = "2.1.12"
 dependencies = [
  "getrandom 0.3.4",
  "schemars",
@@ -1459,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "etcher-drives"
-version = "0.1.0"
+version = "2.1.12"
 dependencies = [
  "core-foundation 0.10.1",
  "core-foundation-sys",
@@ -1478,7 +1478,7 @@ dependencies = [
 
 [[package]]
 name = "etcher-flash"
-version = "0.1.0"
+version = "2.1.12"
 dependencies = [
  "crossbeam-channel",
  "etcher-core",
@@ -1490,7 +1490,7 @@ dependencies = [
 
 [[package]]
 name = "etcher-image"
-version = "0.1.0"
+version = "2.1.12"
 dependencies = [
  "bzip2",
  "etcher-core",

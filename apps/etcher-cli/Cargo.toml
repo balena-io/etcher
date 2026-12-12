@@ -5,6 +5,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+publish.workspace = true
+homepage.workspace = true
+repository.workspace = true
+# Only `cargo wix` (the Windows `.msi` packaging in
+# `.github/actions/publish/action.yml`) actually reads this; it doesn't
+# inherit from `workspace.package.authors` on its own.
+authors.workspace = true
 
 [[bin]]
 name = "etcher"
@@ -103,3 +110,67 @@ windows-sys = { version = "0.61", optional = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# --- Linux packaging (`cargo deb` / `cargo generate-rpm`, via the rewritten
+# `.github/actions/publish/action.yml`). Both built with `--features gui`
+# (added to the `tui`-on default), so the one shared binary gets the CLI,
+# the terminal UI, and the native GUI (`etcher gui`, also what a desktop
+# launcher runs — see assets/gui/linux/io.balena.etcher.desktop).
+# `depends`/`requires` cover the GUI's dynamically-loaded (dlopen'd by
+# `winit`/`glutin`, not linked, so `$auto`/`auto-req` can't see them)
+# windowing/GL stack, plus `util-linux` (lsblk, drive listing) and
+# `policykit-1` (provides `pkexec`, the GUI's non-macOS elevation path —
+# see `apps/etcher-cli/src/elevate.rs`). Package name stays `balena-etcher`
+# (not `etcher-cli`), matching the old Electron `.deb`/`.rpm` so an
+# existing install upgrades in place rather than installing alongside it.
+[package.metadata.deb]
+name = "balena-etcher"
+maintainer = "Balena Ltd. <hello@balena.io>"
+copyright = "2016-2026, Balena Ltd"
+section = "utils"
+priority = "optional"
+extended-description = """
+Flash OS images to SD cards and USB drives, and clone drives to image \
+files. Protects against writing to the wrong drive, verifies every byte \
+written, and skips unallocated space in supported image formats."""
+depends = "$auto, util-linux, policykit-1, libgl1, libegl1, libxkbcommon0, libx11-6, libxcursor1, libxrandr2, libxi6, libwayland-client0"
+assets = [
+    ["target/release/etcher", "usr/bin/etcher", "755"],
+    ["../../assets/gui/linux/io.balena.etcher.desktop", "usr/share/applications/io.balena.etcher.desktop", "644"],
+    ["../../assets/iconset/16x16.png", "usr/share/icons/hicolor/16x16/apps/io.balena.etcher.png", "644"],
+    ["../../assets/iconset/32x32.png", "usr/share/icons/hicolor/32x32/apps/io.balena.etcher.png", "644"],
+    ["../../assets/iconset/48x48.png", "usr/share/icons/hicolor/48x48/apps/io.balena.etcher.png", "644"],
+    ["../../assets/iconset/128x128.png", "usr/share/icons/hicolor/128x128/apps/io.balena.etcher.png", "644"],
+    ["../../assets/iconset/256x256.png", "usr/share/icons/hicolor/256x256/apps/io.balena.etcher.png", "644"],
+    ["../../assets/iconset/512x512.png", "usr/share/icons/hicolor/512x512/apps/io.balena.etcher.png", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "balena-etcher"
+summary = "Flash OS images to SD cards and USB drives"
+assets = [
+    { source = "target/release/etcher", dest = "/usr/bin/etcher", mode = "755" },
+    { source = "../../assets/gui/linux/io.balena.etcher.desktop", dest = "/usr/share/applications/io.balena.etcher.desktop", mode = "644" },
+    { source = "../../assets/iconset/16x16.png", dest = "/usr/share/icons/hicolor/16x16/apps/io.balena.etcher.png", mode = "644" },
+    { source = "../../assets/iconset/32x32.png", dest = "/usr/share/icons/hicolor/32x32/apps/io.balena.etcher.png", mode = "644" },
+    { source = "../../assets/iconset/48x48.png", dest = "/usr/share/icons/hicolor/48x48/apps/io.balena.etcher.png", mode = "644" },
+    { source = "../../assets/iconset/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/io.balena.etcher.png", mode = "644" },
+    { source = "../../assets/iconset/256x256.png", dest = "/usr/share/icons/hicolor/256x256/apps/io.balena.etcher.png", mode = "644" },
+    { source = "../../assets/iconset/512x512.png", dest = "/usr/share/icons/hicolor/512x512/apps/io.balena.etcher.png", mode = "644" },
+]
+# cargo-generate-rpm's own `$auto`-equivalent (`auto-req`) only sees ELF
+# `NEEDED` entries, same dlopen blind spot as `cargo deb`'s `$auto`; listed
+# explicitly for the same reason as `depends` above. RPM package names
+# differ from Debian's for some of these.
+[package.metadata.generate-rpm.requires]
+util-linux = "*"
+polkit = "*"
+mesa-libGL = "*"
+mesa-libEGL = "*"
+libxkbcommon = "*"
+libX11 = "*"
+libXcursor = "*"
+libXrandr = "*"
+libXi = "*"
+libwayland-client = "*"
+
