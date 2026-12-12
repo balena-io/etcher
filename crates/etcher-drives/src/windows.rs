@@ -405,6 +405,16 @@ pub(crate) fn open_device(drive: &Drive) -> Result<crate::target::BlockDevice> {
     Ok(crate::target::BlockDevice::new(drive, File::from(handle)))
 }
 
+/// Like [`open_device`], but `GENERIC_READ` only — no write access to
+/// request, and no `FILE_FLAG_WRITE_THROUGH` (nothing is ever written back).
+/// `open`'s `FILE_SHARE_READ | FILE_SHARE_WRITE` already lets this succeed
+/// against a disk with mounted, in-use volumes, same as `open_device` does.
+pub(crate) fn open_device_read_only(drive: &Drive) -> Result<crate::target::BlockDevice> {
+    let handle = open(&drive.device, GENERIC_READ, FILE_FLAG_NO_BUFFERING)
+        .map_err(|e| access_error(&drive.device, e))?;
+    Ok(crate::target::BlockDevice::new(drive, File::from(handle)))
+}
+
 /// Tells Windows to re-read the new partition table.
 pub(crate) fn after_write(drive: &Drive) {
     if let Ok(handle) = open(&drive.device, GENERIC_READ | GENERIC_WRITE, 0) {

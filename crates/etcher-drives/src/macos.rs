@@ -320,6 +320,17 @@ pub(crate) fn open_device(drive: &Drive) -> Result<crate::target::BlockDevice> {
     Ok(crate::target::BlockDevice::new(drive, file))
 }
 
+/// Like [`open_device`], but asks `authopen` for read-only access: `clone`
+/// never writes to its source, so it never needs (or should request) the
+/// read-write authorization a flash destination does.
+pub(crate) fn open_device_read_only(drive: &Drive) -> Result<crate::target::BlockDevice> {
+    use std::os::fd::AsRawFd;
+    let file = crate::authopen::open(&drive.raw, false)?;
+    // SAFETY: valid descriptor; F_NOCACHE takes an int flag.
+    unsafe { libc::fcntl(file.as_raw_fd(), libc::F_NOCACHE, 1) };
+    Ok(crate::target::BlockDevice::new(drive, file))
+}
+
 /// macOS mounts the new image's partitions as soon as it can; unmount them
 /// again so the drive can be removed safely.
 pub(crate) fn after_write(drive: &Drive) {

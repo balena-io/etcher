@@ -22,10 +22,56 @@
 //! Etcher doesn't have:
 //! - the analytics-consent banner (Etcher has no telemetry to disclose);
 //! - the settings panel's toggles (error reporting goes to Sentry, which
-//!   Etcher doesn't use; bmap/trim is always on in Etcher, not a setting);
-//! - "Clone drive" wired to anything — Etcher's clone is CLI-only so far
-//!   (`etcher clone`), so it stays visibly disabled in the GUI, same as
-//!   before.
+//!   Etcher doesn't use; bmap/trim is always on in Etcher, not a setting).
+//!
+//! **"Clone drive" wired up (2026-12-11).** Real Etcher has no clone
+//! feature at all, so there's no source to port the source/destination
+//! pickers from — per the user's direct instruction, they instead reuse
+//! Etcher's own real "Select target" screen (`render_drive_picker`,
+//! `drive-selector.tsx`'s `DrivesTable`) outright, rather than inventing a
+//! separate, simpler picker the way an earlier pass here did. One
+//! `Modal::DrivePicker` now serves three [`DrivePickerPurpose`]s — flash's
+//! own multi-select, and clone's single-select source/destination pickers
+//! — differing only in: single- vs. multi-select (a checked row replaces
+//! the pending selection instead of adding to it), which drives are
+//! excluded (a destination picker drops whatever was just picked as the
+//! source, and — per the user's direct instruction, 2026-12-11 — neither
+//! picker ever lets a system drive be selected, for clone specifically),
+//! and one addition for a clone destination specifically: "Save to a
+//! file", a pseudo-row at the end of the same table (not a separate link
+//! or screen — per the user's direct instruction, 2026-12-11, superseding
+//! this file's own first attempt at it, a link below the table) that opens
+//! a native save dialog when picked; once a path comes back, that row's
+//! own name shows the path instead of "Save to a file…", and clicking the
+//! row again resets it back to unselected (the file option's equivalent of
+//! unchecking a drive) rather than reopening the dialog. The flow: pick a
+//! source drive, pick a destination (another drive, or that row), confirm
+//! (always — same as flash, not just for a dangerous destination), then it
+//! reuses the exact same `Phase`/progress/finish machinery flash already
+//! has (`self.operation` only changes the wording).
+//! Platform split, same reasoning as flash:
+//! - **macOS**: `begin_clone_in_process`, directly in a background thread,
+//!   `authopen` making it work unprivileged there.
+//! - **Linux/Windows** (`clone.rs`): a `etcher helper` subprocess, same
+//!   `pkexec`/UAC elevation as flash. A clone-to-**drive** needs nothing
+//!   streamed to or from this process at all (the helper reads and writes
+//!   two already-privileged drives itself); a clone-to-**file** is the
+//!   interesting case — the mirror image of "the helper never opens the
+//!   image": the helper streams the source drive's bytes *back* over a
+//!   second connection instead of writing the destination file itself, so
+//!   the file the user picked is never opened by a possibly-root process.
+//!   See `etcher_core::ipc::CloneDestination::File`'s doc for the full
+//!   reasoning, and `helper.rs`'s `RemoteFileTarget` for the write side.
+//! - **macOS in-process path confirmed (2026-12-11)**: `gui::
+//!   e2e_macos_clone_tests` (not `tests/e2e_macos_flash.rs`, which can't
+//!   reach `App`'s private methods — see that file's own doc comment)
+//!   drives `begin_clone_in_process` directly against real
+//!   `hdiutil`-attached virtual drives, clone-to-file and clone-to-drive,
+//!   both run and passing. Still a *virtual* drive, not a real physical
+//!   USB stick/SD card.
+//! - **Elevated-helper path (Linux/Windows, both destination kinds): no
+//!   real run at all yet**, only `cargo check`/`clippy` and the IPC
+//!   round-trip unit tests in `etcher-core`.
 //!
 //! **The Settings panel (2026-12-08)** is built, matching real Etcher's own
 //! two toggles exactly (`lib/gui/app/components/settings/settings.tsx`,
@@ -81,6 +127,7 @@
 //! second screen's exact shape — a visual-parity follow-up, not a
 //! functional gap.
 
+mod clone;
 mod flash;
 
 use std::path::PathBuf;
@@ -89,7 +136,7 @@ use std::time::Duration;
 
 use etcher_core::{CancelToken, Event, Result};
 use etcher_drives::{AssessedDrive, Drive, ImageRequirements, Status};
-use etcher_flash::FlashOptions;
+use etcher_flash::{FlashOptions, Target};
 use etcher_image::{Image, SourceInput, SourceMetadata};
 use eframe::egui;
 
@@ -214,13 +261,33 @@ enum Modal {
         username: String,
         password: String,
     },
-    DrivePicker { pending: Vec<String> },
+    /// The real "Select target" screen (`drive-selector.tsx`'s
+    /// `DrivesTable`), reused as-is for picking a clone's source and
+    /// destination drive too — see [`DrivePickerPurpose`]'s doc for how
+    /// its behavior (single- vs. multi-select, which drives are excluded,
+    /// the "Save to a file" pseudo-row) changes per purpose.
+    DrivePicker {
+        pending: Vec<String>,
+        purpose: DrivePickerPurpose,
+        /// `DrivePickerPurpose::CloneDestination` only: set once the "Save
+        /// to a file" row's native dialog returns a path, which makes that
+        /// row the selection instead of any real drive — `pending` and
+        /// this are mutually exclusive, enforced wherever either is set,
+        /// not by construction. Always `None` for the other two purposes.
+        file: Option<PathBuf>,
+    },
     /// Etcher always confirms before erasing, not just for system drives;
     /// `drives` carries the assessed drives so warnings can be listed.
     ConfirmFlash {
         drives: Vec<AssessedDrive>,
         allow_system: bool,
     },
+    /// Clone: confirm before erasing/overwriting `destination` — always
+    /// shown, same as `ConfirmFlash`, not just for a dangerous destination.
+    /// Boxed: `AssessedDrive` is large enough on its own to make this the
+    /// biggest `Modal` variant by far otherwise (clippy's
+    /// `large_enum_variant`).
+    ConfirmClone(Box<ConfirmCloneState>),
     /// The gear icon's panel (see the module doc's "Settings panel" note).
     /// No extra state here: the one real toggle lives on `App` itself
     /// (`settings_error_reporting`, so it survives this modal closing), and
@@ -235,6 +302,54 @@ enum Modal {
     /// validation feedback shown *while that modal is still open*, not
     /// this, which fires later, after it's already closed.
     Alert(String),
+}
+
+/// A clone's destination, once picked: either another drive (erased, same
+/// as a flash target) or a file the unprivileged side writes to directly.
+#[derive(Clone)]
+enum CloneDestinationKind {
+    Drive(AssessedDrive),
+    File(PathBuf),
+}
+
+/// [`Modal::ConfirmClone`]'s fields, boxed there — see that variant's doc.
+#[derive(Clone)]
+struct ConfirmCloneState {
+    source: AssessedDrive,
+    destination: CloneDestinationKind,
+}
+
+/// What [`Modal::DrivePicker`] is being shown for — the real "Select
+/// target" screen reused for clone too (per the user's direct instruction,
+/// 2026-12-11), rather than the bespoke single-purpose pickers this file
+/// had before. Only three things change per purpose: whether more than one
+/// row can be checked at once, which drives are excluded from (or never
+/// selectable in) the list, and whether the "Save to a file" pseudo-row
+/// appears — see `render_drive_picker`'s own doc for exactly where each
+/// applies.
+#[derive(Clone)]
+enum DrivePickerPurpose {
+    /// Etcher's own flow: multi-select, no exclusions, no file row.
+    FlashTarget,
+    /// Clone: single-select, no file row — a source must always be a
+    /// drive. A system drive is never selectable here either (unlike
+    /// flash, which allows one behind a confirm step).
+    CloneSource,
+    /// Clone: single-select, `source` excluded from the list (and, same as
+    /// `CloneSource`, no system drive is ever selectable), plus the
+    /// "Save to a file" pseudo-row (clone's destination can be
+    /// either).
+    CloneDestination { source: String },
+}
+
+/// Which action `self.phase`'s `Running`/`Done`/`Failed` states refer to —
+/// flash and clone share that whole state machine (progress, cancel,
+/// finish screen), so this only changes what gets said about it, not how
+/// it works.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Flash,
+    Clone,
 }
 
 /// Where a flash attempt is, mirroring `tui::flash::Phase`.
@@ -296,6 +411,8 @@ pub struct App {
     modal: Modal,
     show_system_in_picker: bool,
     phase: Phase,
+    /// What `phase` refers to — see [`Operation`]'s doc.
+    operation: Operation,
     /// Set while `phase` is `Running` on macOS's in-process path, so the
     /// Cancel button has something to call.
     cancel: Option<CancelToken>,
@@ -346,6 +463,7 @@ impl App {
             modal: Modal::None,
             show_system_in_picker: false,
             phase: Phase::Idle,
+            operation: Operation::Flash,
             cancel: None,
             elevated: None,
             last_write_speed: None,
@@ -632,6 +750,7 @@ impl App {
         let Some(image) = &self.image else { return };
         let path = image.path.clone();
         self.last_write_speed = None;
+        self.operation = Operation::Flash;
         if cfg!(target_os = "macos") {
             self.begin_flash_in_process(path, devices, allow_system);
         } else {
@@ -767,13 +886,26 @@ impl App {
                     ui.add_space(16.0);
                     ui.label(egui::RichText::new(cta).strong().color(palette::TEXT_ON_LIGHT));
                     ui.add_space(16.0);
+                    // Per the user's direct instruction (2026-12-11): the
+                    // accept button moves to the right edge, Cancel stays
+                    // put — not the centered left/right pair the two
+                    // shared before. `ui.horizontal` already claims this
+                    // `vertical_centered` block's full available width for
+                    // its own placement rect regardless of content (the
+                    // same behavior the drive picker's own row-centering
+                    // bug, documented elsewhere in this file, exploited the
+                    // *fix* for — here it's exactly what's wanted), so a
+                    // `right_to_left` layout nested inside pushes "Yes,
+                    // I'm sure" flush to that row's own right edge.
                     ui.horizontal(|ui| {
                         if modal_button(ui, "Change target", false, true, 0.0).clicked() {
                             cancel = true;
                         }
-                        if modal_button(ui, "Yes, I'm sure", true, true, 0.0).clicked() {
-                            confirm = true;
-                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if modal_button(ui, "Yes, I'm sure", true, true, 0.0).clicked() {
+                                confirm = true;
+                            }
+                        });
                     });
                 });
             });
@@ -784,6 +916,212 @@ impl App {
         } else if cancel {
             self.modal = Modal::None;
         }
+    }
+
+    /// Every known drive, assessed with no image in mind (clone has none) —
+    /// optionally excluding one device, for the destination picker ruling
+    /// out whatever was just picked as the source.
+    ///
+    /// Unlike flash, a system drive is never selectable here, as either
+    /// side of a clone — per the user's direct instruction (2026-12-11).
+    /// `etcher_drives::assess` itself still marks one `selectable` (flash
+    /// allows it, behind the confirm-before-erasing modal), so this
+    /// overrides that just for clone rather than changing the shared
+    /// assessment flash also relies on. Still shown (with its "System
+    /// drive" badge) rather than filtered out entirely, same as flash's own
+    /// picker — so it's clear *why* it's missing, not just absent.
+    fn clone_candidates(&self, exclude: Option<&str>) -> Vec<AssessedDrive> {
+        let drives = match &self.drives {
+            Some(Ok(d)) => d.clone(),
+            _ => Vec::new(),
+        };
+        etcher_drives::assess(drives, None)
+            .into_iter()
+            .filter(|d| exclude != Some(d.drive.device.as_str()))
+            .map(|mut d| {
+                if d.drive.is_system {
+                    d.selectable = false;
+                }
+                d
+            })
+            .collect()
+    }
+
+    /// Looks up `source`'s own assessed drive and always shows a confirm
+    /// modal before the destination is erased — same as flash, not just
+    /// for a dangerous one (Etcher's own rule, extended to clone).
+    fn begin_clone_confirm(&mut self, source: String, destination: CloneDestinationKind) {
+        let candidates = self.clone_candidates(None);
+        let Some(source) = candidates.into_iter().find(|d| d.drive.device == source) else {
+            self.modal = Modal::None;
+            self.phase = Phase::Failed(format!("{source} is no longer connected."));
+            return;
+        };
+        self.modal = Modal::ConfirmClone(Box::new(ConfirmCloneState { source, destination }));
+    }
+
+    /// This codebase's own confirmation screen for clone — same chrome as
+    /// `render_confirm_flash`, simpler copy since clone has no
+    /// system/large-drive-specific wording to choose between.
+    fn render_confirm_clone(&mut self, ctx: &egui::Context) {
+        let Modal::ConfirmClone(state) = &self.modal else {
+            return;
+        };
+        let source = state.source.clone();
+        let destination = state.destination.clone();
+        let dest_label = match &destination {
+            CloneDestinationKind::Drive(d) => {
+                format!("{} ({})", d.drive.description, crate::fmt::bytes(d.drive.size))
+            }
+            CloneDestinationKind::File(path) => path.display().to_string(),
+        };
+        let mut confirm = false;
+        let mut cancel = false;
+        egui::Window::new("Confirm clone")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .frame(modal_frame())
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                apply_modal_visuals(ui);
+                ui.set_min_width(420.0);
+                ui.vertical_centered(|ui| {
+                    ui.add(
+                        egui::Image::new(egui::include_image!(
+                            "../../assets/gui/fontawesome/triangle-exclamation.svg"
+                        ))
+                        .tint(palette::WARNING)
+                        .fit_to_exact_size(egui::vec2(32.0, 32.0)),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("WARNING!").size(24.0).strong().color(palette::WARNING));
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "This erases everything currently on {dest_label}."
+                        ))
+                        .color(palette::TEXT_ON_LIGHT),
+                    );
+                    ui.add_space(16.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Clone {} ({}) to {dest_label}?",
+                            source.drive.description,
+                            crate::fmt::bytes(source.drive.size)
+                        ))
+                        .strong()
+                        .color(palette::TEXT_ON_LIGHT),
+                    );
+                    ui.add_space(16.0);
+                    // Same right-aligned accept button as
+                    // `render_confirm_flash`'s own confirm row — see its
+                    // comment for why `right_to_left` works here.
+                    ui.horizontal(|ui| {
+                        if modal_button(ui, "Cancel", false, true, 0.0).clicked() {
+                            cancel = true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if modal_button(ui, "Yes, I'm sure", true, true, 0.0).clicked() {
+                                confirm = true;
+                            }
+                        });
+                    });
+                });
+            });
+        if confirm {
+            self.modal = Modal::None;
+            self.begin_clone(source, destination);
+        } else if cancel {
+            self.modal = Modal::None;
+        }
+    }
+
+    /// Dispatches to the in-process (macOS) or elevated-helper
+    /// (Linux/Windows) clone path — same split as `begin_flash`.
+    fn begin_clone(&mut self, source: AssessedDrive, destination: CloneDestinationKind) {
+        self.last_write_speed = None;
+        self.operation = Operation::Clone;
+        let allow_system = matches!(&destination, CloneDestinationKind::Drive(d)
+            if d.statuses.iter().any(|s| s.status == Status::SystemDrive));
+        if cfg!(target_os = "macos") {
+            self.begin_clone_in_process(source.drive.device, destination, allow_system);
+        } else {
+            self.phase = Phase::Authorising;
+            clone::begin(source.drive.device, destination, allow_system, self.tx.clone());
+        }
+    }
+
+    /// macOS only: reads the source drive and writes it directly, exactly
+    /// like `etcher clone` does in-process — works unprivileged there via
+    /// `authopen` (for the source read, `etcher_drives::open_for_read`,
+    /// same as the destination drive case `OpenDrives::open` already
+    /// handles). See `clone::begin` for Linux/Windows.
+    fn begin_clone_in_process(
+        &mut self,
+        source_device: String,
+        destination: CloneDestinationKind,
+        allow_system: bool,
+    ) {
+        let cancel = CancelToken::new();
+        self.cancel = Some(cancel.clone());
+        self.phase = Phase::Running {
+            progress: None,
+            failed: Vec::new(),
+        };
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<()> {
+                let source_drive = etcher_drives::find(&source_device)?;
+                let block_device = etcher_drives::open_for_read(&source_drive)?;
+                let root_position = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+                let source = etcher_flash::Source {
+                    size: Some(source_drive.size),
+                    compressed_size: None,
+                    reader: Box::new(etcher_flash::TargetReader::new(
+                        block_device,
+                        source_drive.size,
+                        root_position.clone(),
+                    )),
+                    root_position,
+                    block_map: None,
+                };
+                let requirements = ImageRequirements {
+                    size: Some(source_drive.size),
+                    ..Default::default()
+                };
+                let sink = {
+                    let tx = tx.clone();
+                    move |event: Event| {
+                        let _ = tx.send(Msg::Flash(event));
+                    }
+                };
+                let (targets, open_drives): (Vec<Box<dyn Target>>, Option<OpenDrives>) =
+                    match destination {
+                        CloneDestinationKind::Drive(dest) => {
+                            let (open_drives, targets) = OpenDrives::open(
+                                &requirements,
+                                &[dest.drive.device],
+                                allow_system,
+                            )?;
+                            (targets, Some(open_drives))
+                        }
+                        CloneDestinationKind::File(path) => {
+                            let target = etcher_flash::FileTarget::create(&path).map_err(|e| {
+                                etcher_core::EtcherError::io(format!("opening {}", path.display()), e)
+                            })?;
+                            (vec![Box::new(target)], None)
+                        }
+                    };
+                let result = etcher_flash::flash_source(source, targets, &FlashOptions::default(), &sink, &cancel);
+                if let Some(open_drives) = open_drives {
+                    open_drives.finish();
+                }
+                result.map(|_| ())
+            })();
+            if let Err(error) = result {
+                let _ = tx.send(Msg::Flash(Event::Failed { error }));
+            }
+        });
     }
 }
 
@@ -852,6 +1190,7 @@ impl eframe::App for App {
         self.render_url_entry(ui.ctx());
         self.render_drive_picker(ui.ctx());
         self.render_confirm_flash(ui.ctx());
+        self.render_confirm_clone(ui.ctx());
         self.render_settings(ui.ctx());
         self.render_alert(ui.ctx());
         // A running flash emits progress on its own schedule; repaint often
@@ -1077,13 +1416,14 @@ impl App {
                         password: String::new(),
                     };
                 }
-                // Etcher's clone is CLI-only (`etcher clone`) so far — kept
-                // visibly disabled here rather than wired up, which would
-                // be its own feature, not a visual-parity change. Still
-                // reports hover (`Sense::hover()` even when disabled), so it
-                // still participates in suppressing "Flash from file"'s
-                // highlight, matching real Etcher (where it's enabled).
-                let clone_response = icon_step_button(ui, Icon::Copy, "Clone drive", ButtonStyle::Ghost, false);
+                let clone_response = icon_step_button(ui, Icon::Copy, "Clone drive", ButtonStyle::Ghost, true);
+                if clone_response.clicked() {
+                    self.modal = Modal::DrivePicker {
+                        pending: Vec::new(),
+                        purpose: DrivePickerPurpose::CloneSource,
+                        file: None,
+                    };
+                }
                 self.other_source_hovered = url_response.hovered() || clone_response.hovered();
             }
             if let Some(e) = &self.image_error {
@@ -1097,7 +1437,11 @@ impl App {
             [] => {
                 let enabled = self.image.is_some();
                 if step_button(ui, "Select target", ButtonStyle::Primary, enabled).clicked() {
-                    self.modal = Modal::DrivePicker { pending: Vec::new() };
+                    self.modal = Modal::DrivePicker {
+                        pending: Vec::new(),
+                        purpose: DrivePickerPurpose::FlashTarget,
+                        file: None,
+                    };
                 }
             }
             devices => {
@@ -1114,6 +1458,8 @@ impl App {
                 if ui.link(egui::RichText::new("Change").color(palette::LINK)).clicked() {
                     self.modal = Modal::DrivePicker {
                         pending: self.selected_drives.clone(),
+                        purpose: DrivePickerPurpose::FlashTarget,
+                        file: None,
                     };
                 }
                 let total: u64 = devices
@@ -1437,8 +1783,16 @@ impl App {
 
         // `mb="32px"` on the icon block, between it and the title.
         ui.add_space(32.0);
+        // Wording only, not Etcher's own — real Etcher has no clone feature
+        // for `finish.tsx` to have copy for.
+        let title = match (self.operation, all_failed) {
+            (Operation::Flash, true) => "Flash Failed.",
+            (Operation::Flash, false) => "Flash Completed!",
+            (Operation::Clone, true) => "Clone Failed.",
+            (Operation::Clone, false) => "Clone Completed!",
+        };
         ui.label(
-            egui::RichText::new(if all_failed { "Flash Failed." } else { "Flash Completed!" })
+            egui::RichText::new(title)
                 .size(24.0)
                 .color(egui::Color32::WHITE), // literal `#fff`, not `TEXT_ON_DARK`
         );
@@ -1524,11 +1878,17 @@ impl App {
         ui.add_space(32.0);
         // `flash-another.tsx`'s `StepButton primary` — a main-canvas step
         // button, so `ButtonStyle::Primary` (yellow) is correct as-is here,
-        // unlike a modal's buttons.
-        let response = step_button(ui, "Flash another", ButtonStyle::Primary, true);
+        // unlike a modal's buttons. "Clone another" has no Etcher source to
+        // match, since clone is this codebase's own addition.
+        let label = match self.operation {
+            Operation::Flash => "Flash another",
+            Operation::Clone => "Clone another",
+        };
+        let response = step_button(ui, label, ButtonStyle::Primary, true);
         if response.clicked() {
             // `flash-another.tsx`'s `restart()` calls `deselectAllDrives()`
             // too — a fresh run doesn't keep the old target(s) selected.
+            // Harmless no-op after a clone, which never touched these.
             self.selected_drives.clear();
             self.phase = Phase::Idle;
             self.last_write_speed = None;
@@ -1672,11 +2032,38 @@ impl App {
     /// warning-triangle condition and the hidden-drives link all mirror that
     /// file line for line (cited at each spot below).
     fn render_drive_picker(&mut self, ctx: &egui::Context) {
-        let Modal::DrivePicker { pending } = &self.modal else {
+        let Modal::DrivePicker { pending, purpose, file } = &self.modal else {
             return;
         };
         let mut pending = pending.clone();
-        let assessed = self.assessed.clone();
+        let mut file: Option<PathBuf> = file.clone();
+        let purpose = purpose.clone();
+        // Clone's destination only: an extra pseudo-row at the end of the
+        // table, "an item in the list" rather than a separate link/screen —
+        // per the user's direct instruction (2026-12-11). Selecting it
+        // (opening the native save dialog) and a real drive row are
+        // mutually exclusive; see the row loop and the pseudo-row below for
+        // how each direction clears the other.
+        let show_file_option = matches!(purpose, DrivePickerPurpose::CloneDestination { .. });
+        // Etcher's own flow assesses against the selected image
+        // (`self.assessed`, kept up to date by `reassess()`); clone has no
+        // image, so it gets its own assessment with no requirements, via
+        // `clone_candidates` — and, for a destination, excludes whatever
+        // was just picked as the source.
+        let (assessed, multi_select, title, empty_label) = match &purpose {
+            DrivePickerPurpose::FlashTarget => {
+                (self.assessed.clone(), true, "Select target", "Plug a target drive")
+            }
+            DrivePickerPurpose::CloneSource => {
+                (self.clone_candidates(None), false, "Select source", "Plug a drive to clone from")
+            }
+            DrivePickerPurpose::CloneDestination { source } => (
+                self.clone_candidates(Some(source)),
+                false,
+                "Select destination",
+                "Plug a destination drive",
+            ),
+        };
         let mut show_system = self.show_system_in_picker;
         let mut confirm = false;
         let mut cancel = false;
@@ -1685,7 +2072,10 @@ impl App {
         // state is zero drives detected at all, not zero currently
         // displayed — a real screenshot has every drive hidden behind "Show
         // N hidden" and still renders the ordinary table/header, not this.
-        let truly_empty = assessed.is_empty();
+        // Never true for a clone destination: the "Save to a file" row
+        // means there's always at least one valid item in the list, even
+        // with zero real drives.
+        let truly_empty = assessed.is_empty() && !show_file_option;
 
         // Near-fullscreen, same as every other modal here: a real
         // screenshot (2026-12-08) shows this one filling the window edge to
@@ -1694,7 +2084,7 @@ impl App {
         // pinned near the bottom — not a box that shrinks to its content
         // (an earlier pass here wrongly concluded that from a screenshot
         // that turned out not to be this screen).
-        egui::Window::new("Select target")
+        egui::Window::new(title)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -1745,7 +2135,7 @@ impl App {
                         ui.add_space(12.0);
                         // `target.plugTarget` (i18n/en.ts).
                         ui.label(
-                            egui::RichText::new("Plug a target drive")
+                            egui::RichText::new(empty_label)
                                 .strong()
                                 .color(palette::TEXT_ON_LIGHT),
                         );
@@ -1872,6 +2262,15 @@ impl App {
                                 TriState::Indeterminate
                             };
                             grid_cell_fixed(ui, checkbox_w, "drive_picker_header_checkbox", |ui| {
+                                // "Select all" only makes sense for a
+                                // multi-select (flash's own picker); a
+                                // clone source/destination always wants
+                                // exactly one, so this cell stays blank
+                                // there — still allocated, so the column
+                                // widths line up the same either way.
+                                if !multi_select {
+                                    return;
+                                }
                                 if tri_state_checkbox(ui, header_state).clicked() {
                                     if header_state == TriState::On {
                                         pending.retain(|device| {
@@ -1895,8 +2294,7 @@ impl App {
                             ui.end_row();
 
                             for d in &displayed {
-                                let mut checked = pending.contains(&d.drive.device);
-                                let was_checked = checked;
+                                let checked = pending.contains(&d.drive.device);
                                 // Hand-painted, matching the header's own
                                 // `tri_state_checkbox`: a bordered box with
                                 // no fill, not egui's default `Checkbox`
@@ -1904,31 +2302,28 @@ impl App {
                                 // background in this modal's light theme) —
                                 // a selectable drive's box should look clean
                                 // white-with-outline, same as the header,
-                                // not grey as if it were disabled.
-                                grid_cell_fixed(
+                                // not grey as if it were disabled. Purely
+                                // visual now (`drive_checkbox`'s own doc) —
+                                // its click handling folds into the row's
+                                // unified check below, same as every other
+                                // cell, so the *whole* cell is clickable,
+                                // not just the small glyph itself (per the
+                                // user's direct instruction, 2026-12-11).
+                                let checkbox_resp = grid_cell_fixed(
                                     ui,
                                     checkbox_w,
                                     &format!("drive_checkbox:{}", d.drive.device),
                                     |ui| {
-                                        drive_checkbox(ui, &mut checked, d.selectable);
+                                        drive_checkbox(ui, checked, d.selectable);
                                     },
                                 );
-                                if checked != was_checked {
-                                    if checked {
-                                        pending.push(d.drive.device.clone());
-                                    } else {
-                                        pending.retain(|device| *device != d.drive.device);
-                                    }
-                                }
 
                                 // Clicking anywhere on the row (any of these
-                                // four cells, not just the checkbox) toggles
-                                // selection too — per the user's direct
-                                // instruction (2026-12-09). Only when the
-                                // drive is actually selectable; a disabled
-                                // row's own checkbox already ignores clicks
-                                // the same way (`drive_checkbox`'s own
-                                // `selectable` check).
+                                // five cells, checkbox included) toggles
+                                // selection — per the user's direct
+                                // instruction (2026-12-09, extended to the
+                                // checkbox cell itself 2026-12-11). Only
+                                // when the drive is actually selectable.
                                 let name_resp = grid_cell_fixed(
                                     ui,
                                     name_w,
@@ -2021,21 +2416,81 @@ impl App {
                                 hand_cursor_if(
                                     ui,
                                     d.selectable
-                                        && (name_resp.hovered()
+                                        && (checkbox_resp.hovered()
+                                            || name_resp.hovered()
                                             || size_resp.hovered()
                                             || location_resp.hovered()
                                             || badge_resp.hovered()),
                                 );
                                 if d.selectable
-                                    && (name_resp.clicked()
+                                    && (checkbox_resp.clicked()
+                                        || name_resp.clicked()
                                         || size_resp.clicked()
                                         || location_resp.clicked()
                                         || badge_resp.clicked())
                                 {
-                                    if pending.contains(&d.drive.device) {
+                                    if !multi_select {
+                                        if pending.contains(&d.drive.device) {
+                                            pending.clear();
+                                        } else {
+                                            pending = vec![d.drive.device.clone()];
+                                            // Picking a real drive and the
+                                            // "Save to a file" row are
+                                            // mutually exclusive.
+                                            file = None;
+                                        }
+                                    } else if pending.contains(&d.drive.device) {
                                         pending.retain(|device| *device != d.drive.device);
                                     } else {
                                         pending.push(d.drive.device.clone());
+                                    }
+                                }
+                                ui.end_row();
+                            }
+
+                            // The "Save to a file" pseudo-row: Etcher has no
+                            // real drive this could be, so it isn't an
+                            // `AssessedDrive` at all — just one more row in
+                            // the same `Grid`, so it looks and behaves like
+                            // every other one (checkbox, name, same click-
+                            // anywhere-on-the-row toggle) rather than a
+                            // separate screen or link.
+                            if show_file_option {
+                                let file_selected = file.is_some();
+                                let checkbox_resp = grid_cell_fixed(
+                                    ui,
+                                    checkbox_w,
+                                    "drive_picker_file_checkbox",
+                                    |ui| drive_checkbox(ui, file_selected, true),
+                                );
+                                let label = match &file {
+                                    Some(path) => middle_ellipsis(&path.display().to_string(), 32),
+                                    None => "Save to a file…".to_string(),
+                                };
+                                let name_resp = grid_cell_fixed(ui, name_w, "drive_picker_file_name", |ui| {
+                                    ui.colored_label(DRIVE_TABLE_TEXT, &label);
+                                });
+                                let name_resp = match &file {
+                                    Some(path) => name_resp.on_hover_text(path.display().to_string()),
+                                    None => name_resp,
+                                };
+                                grid_cell_fixed(ui, size_w, "drive_picker_file_size", |_ui| {});
+                                grid_cell_fixed(ui, location_w, "drive_picker_file_location", |_ui| {});
+                                grid_cell_fixed(ui, badge_w, "drive_picker_file_badge", |_ui| {});
+                                hand_cursor_if(ui, checkbox_resp.hovered() || name_resp.hovered());
+                                if checkbox_resp.clicked() || name_resp.clicked() {
+                                    if file_selected {
+                                        // Already selected: reset back to
+                                        // unselected rather than reopening
+                                        // the dialog — per the user's
+                                        // direct instruction (2026-12-11),
+                                        // this is the row's own "undo".
+                                        file = None;
+                                    } else if let Some(path) = rfd::FileDialog::new().save_file() {
+                                        file = Some(path);
+                                        // Mutually exclusive with any drive
+                                        // selection, the other direction.
+                                        pending.clear();
                                     }
                                 }
                                 ui.end_row();
@@ -2105,11 +2560,24 @@ impl App {
                     }
                 });
                 ui.scope_builder(egui::UiBuilder::new().max_rect(select_rect), |ui| {
-                    let label = format!("Select {}", pending.len());
-                    // `primaryButtonProps={{ disabled: !hasAvailableDrives() }}`
-                    // (`drive-selector.tsx`'s `render()`): disabled only in
-                    // the true-empty state, not just "nothing checked yet".
-                    if modal_button(ui, &label, true, !truly_empty, btn_w).clicked() {
+                    // Etcher's own "Select N" only makes sense for a
+                    // multi-select; a clone source/destination always
+                    // wants exactly one, so it reads "Next" instead, and is
+                    // enabled only once something is actually picked —
+                    // `!truly_empty` (zero drives detected at all) is the
+                    // right gate for "Select N" but would leave "Next"
+                    // enabled with nothing picked whenever any drive exists.
+                    let (label, enabled) = if multi_select {
+                        (format!("Select {}", pending.len()), !truly_empty)
+                    } else {
+                        // A clone destination is "picked" either as a
+                        // drive in `pending` or as the file pseudo-row's
+                        // own `file` — the two are kept mutually exclusive
+                        // everywhere either is set, so at most one is ever
+                        // true at once.
+                        ("Next".to_string(), pending.len() == 1 || file.is_some())
+                    };
+                    if modal_button(ui, &label, true, enabled, btn_w).clicked() {
                         confirm = true;
                     }
                 });
@@ -2117,12 +2585,37 @@ impl App {
 
         self.show_system_in_picker = show_system;
         if confirm {
-            self.selected_drives = pending;
-            self.modal = Modal::None;
+            match purpose {
+                DrivePickerPurpose::FlashTarget => {
+                    self.selected_drives = pending;
+                    self.modal = Modal::None;
+                }
+                DrivePickerPurpose::CloneSource => {
+                    let source = pending
+                        .into_iter()
+                        .next()
+                        .expect("Next is only enabled with exactly one drive selected");
+                    self.modal = Modal::DrivePicker {
+                        pending: Vec::new(),
+                        purpose: DrivePickerPurpose::CloneDestination { source },
+                        file: None,
+                    };
+                }
+                DrivePickerPurpose::CloneDestination { source } => {
+                    self.modal = Modal::None;
+                    if let Some(path) = file {
+                        self.begin_clone_confirm(source, CloneDestinationKind::File(path));
+                    } else if let Some(device) = pending.into_iter().next()
+                        && let Some(dest) = assessed.iter().find(|d| d.drive.device == device).cloned()
+                    {
+                        self.begin_clone_confirm(source, CloneDestinationKind::Drive(dest));
+                    }
+                }
+            }
         } else if cancel {
             self.modal = Modal::None;
         } else {
-            self.modal = Modal::DrivePicker { pending };
+            self.modal = Modal::DrivePicker { pending, purpose, file };
         }
     }
 
@@ -2211,7 +2704,7 @@ impl App {
                             .color(palette::LINK)
                             .underline()
                             .size(14.0),
-                        "https://github.com/balena-io-experimental/project-carver",
+                        "https://github.com/balena-io/etcher",
                     ));
                 });
 
@@ -2409,30 +2902,32 @@ fn tri_state_checkbox(ui: &mut egui::Ui, state: TriState) -> egui::Response {
 /// looking identical to a selectable one. Toggles `*checked` itself on a
 /// click, rather than returning a `Response` for the caller to interpret —
 /// there is no tri-state here, just checked/unchecked/disabled.
-fn drive_checkbox(ui: &mut egui::Ui, checked: &mut bool, selectable: bool) {
+/// Paints the checkbox glyph only — purely visual, no click sensing of its
+/// own. Clicking anywhere in its cell (not just the small 18×18 glyph) now
+/// toggles the row, same as the rest of it: this cell's own `grid_cell_fixed`
+/// response is folded into the row's unified click check at the call site,
+/// instead of this function separately sensing clicks on just the glyph
+/// (which used to leave the rest of the 36px-wide cell dead, unlike every
+/// other cell in the row — per the user's direct instruction, 2026-12-11).
+fn drive_checkbox(ui: &mut egui::Ui, checked: bool, selectable: bool) {
     let size = 18.0;
-    let sense = if selectable { egui::Sense::click() } else { egui::Sense::hover() };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), sense);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     response.widget_info(|| {
         let mut info = egui::WidgetInfo::labeled(egui::Role::CheckBox, selectable, "Select drive");
-        info.selected = Some(*checked);
+        info.selected = Some(checked);
         info
     });
-    hand_cursor_if(ui, selectable && response.hovered());
     if ui.is_rect_visible(rect) {
         let border_color =
             if selectable { DRIVE_TABLE_TEXT } else { egui::Color32::from_gray(0xc8) };
         ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.5, border_color), egui::StrokeKind::Inside);
-        if *checked {
+        if checked {
             let a = rect.center() + egui::vec2(-size * 0.28, 0.0);
             let b = rect.center() + egui::vec2(-size * 0.06, size * 0.2);
             let c = rect.center() + egui::vec2(size * 0.3, -size * 0.22);
             ui.painter().line_segment([a, b], egui::Stroke::new(2.0, border_color));
             ui.painter().line_segment([b, c], egui::Stroke::new(2.0, border_color));
         }
-    }
-    if selectable && response.clicked() {
-        *checked = !*checked;
     }
 }
 
@@ -3665,6 +4160,8 @@ fn build_app(cc: &eframe::CreationContext<'_>, image: Option<PathBuf>) -> App {
 mod snapshot_tests;
 #[cfg(test)]
 mod pixel_tests;
+#[cfg(test)]
+mod e2e_macos_clone_tests;
 
 #[cfg(test)]
 mod layout_tests {

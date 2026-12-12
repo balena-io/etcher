@@ -32,10 +32,10 @@ use windows as platform;
 
 pub use constraints::{
     AssessedDrive, ImageRequirements, LARGE_DRIVE_SIZE, Severity, Status, StatusInfo, assess,
-    statuses,
+    drive_contains_path, statuses,
 };
 pub use drive::{Drive, Mountpoint};
-pub use session::{WriteSession, check_for_flash, find, is_elevated};
+pub use session::{WriteSession, check_for_flash, find, is_elevated, open_for_read};
 pub use target::BlockDevice;
 
 use etcher_core::Result;

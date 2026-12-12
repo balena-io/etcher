@@ -18,9 +18,9 @@ The native GUI (apps/etcher-cli/assets/gui/) also embeds:
   balenaEtcher repo above.
 - Twelve icons from Font Awesome Free (file.svg, link.svg, copy.svg, gear.svg,
   circle-question.svg, triangle-exclamation.svg, chevron-right.svg,
-  chevron-down.svg, circle-check.svg, circle-xmark.svg, circle.svg,
-  apps/etcher-cli/assets/gui/fontawesome/, "solid" style, plus
-  brands/github.svg from the "brands" set), licensed
+  chevron-down.svg, circle.svg, circle-check.svg, circle-xmark.svg — all
+  "solid" style, `apps/etcher-cli/assets/gui/fontawesome/` — plus
+  `brands/github.svg` from the "brands" set), licensed
   CC BY 4.0: https://fontawesome.com — Font Awesome Free icons by
   @fontawesome — https://fontawesome.com/license/free (Icons: CC BY 4.0,
   Fonts: SIL OFL 1.1, Code: MIT License). **Modified**: each file's root
@@ -29,7 +29,7 @@ The native GUI (apps/etcher-cli/assets/gui/) also embeds:
   equivalent in this renderer) so they can be recolored with egui's
   `.tint()`; no path geometry was changed. (chevron-right.svg/
   chevron-down.svg are the "Use Image URL" modal's Authentication
-  expand/collapse toggle.)
+  expand/collapse toggle; github.svg is the Settings panel's version link.)
 - balenaEtcher's two Funnel variable font files (apps/etcher-cli/assets/gui/fonts/,
   FunnelSans-VariableFont_wght.ttf, FunnelDisplay-VariableFont_wght.ttf),
   unmodified, SIL Open Font License 1.1 — full text alongside them

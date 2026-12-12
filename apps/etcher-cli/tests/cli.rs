@@ -418,6 +418,29 @@ fn refuses_device_paths_and_duplicates() {
     assert!(!std::path::Path::new(out).exists(), "nothing written");
 }
 
+/// `clone --from` naming a drive Etcher can't see (no such device, or a
+/// plain path that isn't a device path at all) is a clean precondition
+/// error, not a panic or a raw filesystem error — this doesn't need real
+/// hardware, unlike an actual clone (see `e2e_macos_flash.rs`).
+#[test]
+fn clone_refuses_an_unknown_source_drive() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.img");
+    for from in ["/dev/disk999999", "/not/a/device/path"] {
+        let output = etcher(&[
+            "--json",
+            "clone",
+            "--from",
+            from,
+            "--to",
+            out.to_str().unwrap(),
+            "--yes",
+        ]);
+        assert_eq!(output.status.code(), Some(3), "{from}");
+        assert!(!out.exists(), "nothing written for {from}");
+    }
+}
+
 /// Plays the terminal UI: starts `etcher helper`, which must connect back with the
 /// token, take the request and refuse it (tests run without root, and the
 /// device does not exist), reporting the failure over the channel.

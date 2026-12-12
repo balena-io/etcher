@@ -18,7 +18,7 @@ Window
             GenericContainer
               Button "Flash from file" [56,234 199x51]
               Button "Flash from URL" [56,288 199x51]
-              Button "Clone drive" [56,342 199x51] (disabled)
+              Button "Clone drive" [56,342 199x51]
           GenericContainer
             GenericContainer
               Button "Select target" [301,234 199x51] (disabled)

@@ -21,7 +21,7 @@ use etcher_image::{BlockMap, Image};
 use crossbeam_channel::{Sender, bounded};
 use xxhash_rust::xxh3::Xxh3;
 
-pub use target::{FileTarget, Target};
+pub use target::{FileTarget, Target, TargetReader};
 
 /// xxHash3 seed: ASCII "ETCH", the same seed etcher-sdk uses (`XXHASH_SEED`).
 const HASH_SEED: u64 = 0x4554_4348;

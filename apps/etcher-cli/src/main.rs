@@ -28,11 +28,7 @@ use clap::{ArgAction, CommandFactory, Parser, Subcommand};
 use write::OpenDrives;
 
 #[derive(Parser)]
-#[command(
-    name = "etcher",
-    version,
-    about = "Flash images and migrate devices to balenaOS"
-)]
+#[command(name = "etcher", version, about = "Flash and clone disk images")]
 struct Cli {
     /// Machine-readable output: NDJSON events on stdout, logs on stderr.
     #[arg(long, global = true)]
@@ -61,6 +57,9 @@ enum Command {
     },
     /// Write an image to one or more destinations.
     Flash(FlashArgs),
+    /// Read a drive and write it to file(s) or other drive(s) — the reverse
+    /// of `flash`.
+    Clone(CloneArgs),
     /// Print the JSON Schemas of `--json` output.
     Schema,
     /// Open the interactive terminal UI (what `etcher` alone does in a terminal).
@@ -142,6 +141,31 @@ struct FlashArgs {
     allow_system_drive: bool,
 }
 
+#[derive(clap::Args)]
+struct CloneArgs {
+    /// Drive to read from (see `etcher drives list`). Not unmounted first:
+    /// cloning a drive that's actively being written to elsewhere can give
+    /// an inconsistent image, the same caveat any raw disk read has.
+    #[arg(long = "from")]
+    from: PathBuf,
+
+    /// Destination(s): drives or image files. Several are written in parallel.
+    #[arg(long = "to", required = true, num_args = 1..)]
+    to: Vec<PathBuf>,
+
+    /// Skip reading the destinations back to verify them.
+    #[arg(long)]
+    no_verify: bool,
+
+    /// Confirm erasing drives and overwriting existing files.
+    #[arg(short = 'y', long)]
+    yes: bool,
+
+    /// Allow writing to drives that look like system drives.
+    #[arg(long)]
+    allow_system_drive: bool,
+}
+
 /// Process exit codes. Part of the CLI contract for agents: do not renumber.
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
@@ -191,6 +215,7 @@ fn main() -> ExitCode {
             command: DrivesCommand::List { image, all },
         } => list_drives(image.as_deref(), *all, cli.json),
         Command::Flash(args) => run_flash(args, cli.json),
+        Command::Clone(args) => run_clone(args, cli.json),
         Command::Schema => schema(),
         #[cfg(feature = "tui")]
         Command::Tui { image } => tui::run(image.clone(), cli.json),
@@ -404,8 +429,6 @@ fn list_drives(image: Option<&Path>, all: bool, json: bool) -> Result<Exit, Etch
 }
 
 fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
-    let (devices, files): (Vec<&PathBuf>, Vec<&PathBuf>) =
-        args.to.iter().partition(|p| is_device_path(p));
     let cancel = CancelToken::new();
 
     // `--json`'s download and flash events share one sink once the source
@@ -443,20 +466,65 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
         }
     };
 
-    check_files(image.path(), &files, args.yes)?;
-    if !devices.is_empty() && !args.yes {
-        let list: Vec<String> = devices.iter().map(|d| d.display().to_string()).collect();
-        return Err(EtcherError::new(
-            ErrorCode::Precondition,
-            format!(
-                "this erases everything on {}; pass --yes to confirm",
-                list.join(", ")
-            ),
-        ));
-    }
+    let (devices, files): (Vec<&PathBuf>, Vec<&PathBuf>) =
+        args.to.iter().partition(|p| is_device_path(p));
+    let source_canon = std::fs::canonicalize(image.path())
+        .map_err(|e| EtcherError::io(format!("opening {}", image.path().display()), e))?;
+    check_files(&files, args.yes, |p| p == source_canon, "is the source image")?;
+    confirm_erase(&devices, args.yes)?;
 
+    let reader = image.reader()?;
+    let root_position = reader.root_position_handle();
+    let source = etcher_flash::Source {
+        size: image.metadata().size,
+        compressed_size: image.metadata().compressed_size,
+        reader: Box::new(reader),
+        root_position,
+        block_map: image
+            .metadata()
+            .block_map
+            .as_ref()
+            .map(etcher_image::BlockMap::mapped_byte_ranges),
+    };
+    let requirements = ImageRequirements::new(image.path(), image.metadata());
+    let options = FlashOptions {
+        verify: !args.no_verify,
+        ..FlashOptions::default()
+    };
+    write_source(
+        source,
+        &requirements,
+        &devices,
+        &files,
+        options,
+        image.metadata().name.clone(),
+        json_events,
+        args.allow_system_drive,
+        &cancel,
+    )
+}
+
+/// Builds destinations from already-checked `devices`/`files` (overwrite,
+/// erase confirmation and source-collision checks are the caller's job,
+/// since what counts as "the source" differs between an image file and a
+/// drive), opens any drives, runs the flash pipeline against `source`, and
+/// reports the exit code. Shared by `flash` and `clone`: once the bytes are
+/// assembled into a [`etcher_flash::Source`], writing them out is identical
+/// either way — this is the whole reason `clone` stayed small.
+#[allow(clippy::too_many_arguments)]
+fn write_source(
+    source: etcher_flash::Source,
+    requirements: &ImageRequirements,
+    devices: &[&PathBuf],
+    files: &[&PathBuf],
+    options: FlashOptions,
+    progress_name: String,
+    json_events: Option<Arc<dyn EventSink>>,
+    allow_system_drive: bool,
+    cancel: &CancelToken,
+) -> Result<Exit, EtcherError> {
     let mut targets: Vec<Box<dyn Target>> = Vec::new();
-    for path in &files {
+    for path in files {
         let target = FileTarget::create(path)
             .map_err(|e| EtcherError::io(format!("opening {}", path.display()), e))?;
         targets.push(Box::new(target));
@@ -465,22 +533,16 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
         None
     } else {
         let names: Vec<String> = devices.iter().map(|d| d.display().to_string()).collect();
-        let requirements = ImageRequirements::new(image.path(), image.metadata());
-        let (drives, drive_targets) =
-            OpenDrives::open(&requirements, &names, args.allow_system_drive)?;
+        let (drives, drive_targets) = OpenDrives::open(requirements, &names, allow_system_drive)?;
         targets.extend(drive_targets);
         Some(drives)
     };
 
-    let options = FlashOptions {
-        verify: !args.no_verify,
-        ..FlashOptions::default()
-    };
     let result = if let Some(events) = &json_events {
-        etcher_flash::flash(&image, targets, &options, events.as_ref(), &cancel)
+        etcher_flash::flash_source(source, targets, &options, events.as_ref(), cancel)
     } else {
-        let sink = human::ProgressSink::new(image.metadata().name.clone());
-        let result = etcher_flash::flash(&image, targets, &options, &sink, &cancel);
+        let sink = human::ProgressSink::new(progress_name);
+        let result = etcher_flash::flash_source(source, targets, &options, &sink, cancel);
         if let Ok(outcome) = &result {
             sink.finish(outcome);
         }
@@ -497,12 +559,32 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
     })
 }
 
-/// File destinations: require `--yes` to overwrite, and refuse to overwrite
-/// the source or list the same file twice.
-fn check_files(source: &Path, files: &[&PathBuf], yes: bool) -> Result<(), EtcherError> {
+/// Refuses to erase any drive destinations without `--yes`.
+fn confirm_erase(devices: &[&PathBuf], yes: bool) -> Result<(), EtcherError> {
+    if !devices.is_empty() && !yes {
+        let list: Vec<String> = devices.iter().map(|d| d.display().to_string()).collect();
+        return Err(EtcherError::new(
+            ErrorCode::Precondition,
+            format!(
+                "this erases everything on {}; pass --yes to confirm",
+                list.join(", ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// File destinations: require `--yes` to overwrite, refuse to list the same
+/// file twice, and refuse any path `forbidden` flags as part of the source
+/// (an image file being flashed onto itself; a clone destination that would
+/// land back on the drive it's reading from).
+fn check_files(
+    files: &[&PathBuf],
+    yes: bool,
+    forbidden: impl Fn(&Path) -> bool,
+    forbidden_msg: &str,
+) -> Result<(), EtcherError> {
     let invalid = |msg: String| Err(EtcherError::new(ErrorCode::InvalidDestination, msg));
-    let source = std::fs::canonicalize(source)
-        .map_err(|e| EtcherError::io(format!("opening {}", source.display()), e))?;
     let mut seen = std::collections::HashSet::new();
     for path in files {
         let meta = match std::fs::metadata(path) {
@@ -516,8 +598,8 @@ fn check_files(source: &Path, files: &[&PathBuf], yes: bool) -> Result<(), Etche
         if !seen.insert(resolved.clone()) {
             return invalid(format!("{} is listed more than once", path.display()));
         }
-        if resolved == source {
-            return invalid(format!("{} is the source image", path.display()));
+        if forbidden(&resolved) {
+            return invalid(format!("{} {forbidden_msg}", path.display()));
         }
         let Some(meta) = meta else {
             continue; // New file.
@@ -539,6 +621,85 @@ fn check_files(source: &Path, files: &[&PathBuf], yes: bool) -> Result<(), Etche
         }
     }
     Ok(())
+}
+
+fn run_clone(args: &CloneArgs, json: bool) -> Result<Exit, EtcherError> {
+    let source_drive = etcher_drives::find(&args.from.to_string_lossy())?;
+
+    let (devices, files): (Vec<&PathBuf>, Vec<&PathBuf>) =
+        args.to.iter().partition(|p| is_device_path(p));
+    for device in &devices {
+        let dest = etcher_drives::find(&device.to_string_lossy())?;
+        if dest.device == source_drive.device {
+            return Err(EtcherError::new(
+                ErrorCode::InvalidDestination,
+                format!("{} is the source drive", device.display()),
+            ));
+        }
+    }
+    check_files(
+        &files,
+        args.yes,
+        |p| etcher_drives::drive_contains_path(&source_drive, p),
+        "is on the source drive",
+    )?;
+    confirm_erase(&devices, args.yes)?;
+
+    // Like `OpenDrives::open`: macOS gets per-device authorization from
+    // `authopen` when it actually opens the drive, and never needs this
+    // process itself to be elevated; Linux and Windows have no equivalent
+    // for a raw read, so they need the same precondition writing already does.
+    if !cfg!(target_os = "macos") && !etcher_drives::is_elevated() {
+        let how = if cfg!(windows) {
+            "run Etcher from an Administrator terminal"
+        } else {
+            "run it with sudo"
+        };
+        return Err(EtcherError::new(
+            ErrorCode::Precondition,
+            format!("reading a drive needs administrator rights; {how}"),
+        ));
+    }
+    let block_device = etcher_drives::open_for_read(&source_drive)?;
+    let root_position = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let source = etcher_flash::Source {
+        size: Some(source_drive.size),
+        compressed_size: None,
+        reader: Box::new(etcher_flash::TargetReader::new(
+            block_device,
+            source_drive.size,
+            root_position.clone(),
+        )),
+        root_position,
+        block_map: None,
+    };
+    let requirements = ImageRequirements {
+        size: Some(source_drive.size),
+        ..Default::default()
+    };
+
+    let cancel = CancelToken::new();
+    let json_events: Option<Arc<dyn EventSink>> = json.then(|| {
+        Arc::new(TerminalGate::new(NdjsonSink::new(std::io::stdout()))) as Arc<dyn EventSink>
+    });
+    let options = FlashOptions {
+        verify: !args.no_verify,
+        ..FlashOptions::default()
+    };
+    write_source(
+        source,
+        &requirements,
+        &devices,
+        &files,
+        options,
+        // Distinct from a plain destination name: this is a read FROM the
+        // drive, and the progress bar should not read like "writing to the
+        // drive you're trying to back up."
+        format!("a copy of {} ({})", source_drive.description, source_drive.device),
+        json_events,
+        args.allow_system_drive,
+        &cancel,
+    )
 }
 
 /// Raw device paths: `/dev/...` on Unix, `\\.\...` (e.g. `\\.\PhysicalDrive1`)

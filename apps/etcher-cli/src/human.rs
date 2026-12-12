@@ -18,7 +18,7 @@ pub fn print_balena(b: &BalenaImage) {
         if b.is_flasher { " (flasher)" } else { "" }
     );
     match &b.config {
-        None => println!("config.json: none (supply one to migrate)"),
+        None => println!("config.json: none"),
         Some(c) => {
             let fleet = match (c.fleet_name.as_deref(), c.fleet_id) {
                 (Some(name), _) => format!("fleet {name}"),
@@ -165,6 +165,7 @@ impl EventSink for ProgressSink {
         }
     }
 }
+
 /// Human output: one line per stage, a progress bar while uploading. Used by
 /// `run_flash`'s URL-download path.
 pub(crate) struct StagePrinter {

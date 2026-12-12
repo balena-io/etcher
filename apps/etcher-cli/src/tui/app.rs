@@ -337,7 +337,6 @@ impl App {
                     self.browser = None;
                     self.open_image(path);
                 }
-                // Only ever returned for the image browser (`allow_url`).
                 browse::Outcome::PickedUrl(url) => {
                     self.browser = None;
                     self.open_image_url(url);
@@ -397,7 +396,12 @@ impl App {
             .clone()
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_default();
-        self.browser = Some(Browser::new("Select image", dir, Some(SOURCE_EXTENSIONS), true));
+        self.browser = Some(Browser::new(
+            "Select image",
+            dir,
+            Some(SOURCE_EXTENSIONS),
+            true,
+        ));
         true
     }
 

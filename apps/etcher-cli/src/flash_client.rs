@@ -10,14 +10,19 @@
 //! the two front ends can't drift apart on this.
 #![cfg_attr(not(any(feature = "tui", feature = "gui")), allow(dead_code))]
 
-use std::io::Read;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use etcher_core::ipc::{FrameSender, HelperListener, Request as IpcRequest, StreamedImage};
+#[cfg(feature = "gui")]
+use etcher_core::ipc::{CloneDestination, CloneFileWritten};
 use etcher_core::{CHUNK_SIZE, EtcherError, ErrorCode, Event};
+#[cfg(feature = "gui")]
+use etcher_core::CancelToken;
 use etcher_drives::ImageRequirements;
 use etcher_image::Image;
 
@@ -33,11 +38,18 @@ pub struct Request {
     pub allow_system: bool,
 }
 
-/// The running flash, for cancelling it.
+/// The running flash or clone, for cancelling it.
 #[derive(Clone, Default)]
 pub struct Handle {
-    /// Set once the helper has connected.
+    /// Set once the helper has connected. `Flash`, and a `Clone` with a
+    /// drive destination, ride their cancel on this (the same channel the
+    /// image/no-op frames already flow over).
     frames: Arc<Mutex<Option<FrameSender>>>,
+    /// Set for a `Clone` with a file destination, which has no frame
+    /// channel of its own (the UI never streams anything *to* the helper
+    /// for that request): a plain clone of the main connection's writer,
+    /// used to send a `Request::Cancel` line directly.
+    control: Arc<Mutex<Option<TcpStream>>>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -51,7 +63,48 @@ impl Handle {
         if let Some(frames) = &*self.frames.lock().unwrap_or_else(|e| e.into_inner()) {
             let _ = frames.cancel();
         }
+        if let Some(stream) = &*self.control.lock().unwrap_or_else(|e| e.into_inner()) {
+            let _ = send_cancel(stream);
+        }
     }
+}
+
+/// Sends a bare `Request::Cancel` line on an already-connected stream,
+/// without needing the whole [`Connection`] wrapper (which the caller may
+/// have already handed off to the event-relaying loop by the time a cancel
+/// comes in).
+fn send_cancel(stream: &TcpStream) -> std::io::Result<()> {
+    send_line(stream, &IpcRequest::Cancel)
+}
+
+/// Writes one NDJSON line to a cloned handle of an already-connected
+/// stream — the same wire format [`Connection::send`] uses, for a caller
+/// that only has a bare `TcpStream`, not the whole wrapper.
+fn send_line<T: serde::Serialize>(stream: &TcpStream, value: &T) -> std::io::Result<()> {
+    let mut stream = stream.try_clone()?;
+    let mut line = serde_json::to_vec(value).expect("message serialises");
+    line.push(b'\n');
+    stream.write_all(&line)
+}
+
+/// What to clone where, after the caller confirmed. `gui`-only for now: the
+/// terminal UI has no clone screen to drive this from.
+#[cfg(feature = "gui")]
+pub struct CloneRequest {
+    pub source_device: String,
+    pub destination: CloneRequestDestination,
+    pub allow_system: bool,
+}
+
+#[cfg(feature = "gui")]
+pub enum CloneRequestDestination {
+    /// Both ends already privileged — the helper opens this drive itself,
+    /// exactly like a `Flash` destination.
+    Drive(String),
+    /// Written by this (unprivileged) process once the helper streams the
+    /// source drive's bytes back — see
+    /// [`etcher_core::ipc::CloneDestination::File`].
+    File(PathBuf),
 }
 
 /// A failure while reading the image, reported instead of the helper's
@@ -196,6 +249,167 @@ fn feed_blocking(
         on_event(Event::Failed { error });
     }
     child.wait();
+}
+
+/// Starts the background thread that waits for the already-spawned helper
+/// `child` to connect, sends it `request`, and relays every `Event` via
+/// `on_event` — the `Clone` counterpart of [`feed`]. Unlike a flash, nothing
+/// streams from this process to the helper first: for a drive destination
+/// the helper does the whole copy itself (both ends already privileged,
+/// same trust level as a `Flash` destination); for a file destination, this
+/// instead accepts a second connection the helper streams the source
+/// drive's bytes back over, and writes them to `path` itself — see
+/// [`etcher_core::ipc::CloneDestination::File`]'s doc for why. Returns at
+/// once with a [`Handle`] for cancelling.
+#[cfg(feature = "gui")]
+pub fn feed_clone(
+    listener: HelperListener,
+    child: Elevated,
+    request: CloneRequest,
+    log_path: PathBuf,
+    on_connected: impl Fn() + Send + 'static,
+    on_event: impl Fn(Event) + Send + 'static,
+) -> Handle {
+    let handle = Handle::default();
+    let thread_handle = handle.clone();
+    std::thread::spawn(move || {
+        feed_clone_blocking(listener, child, request, log_path, thread_handle, on_connected, on_event);
+    });
+    handle
+}
+
+/// Runs on its own thread (see [`feed_clone`]); blocks throughout, so never
+/// call this directly from a UI thread.
+#[cfg(feature = "gui")]
+fn feed_clone_blocking(
+    listener: HelperListener,
+    mut child: Elevated,
+    request: CloneRequest,
+    log_path: PathBuf,
+    handle: Handle,
+    on_connected: impl Fn(),
+    on_event: impl Fn(Event),
+) {
+    // A file destination needs its own loopback listener, opened *before*
+    // the main request is sent, so its address and token can travel inside
+    // that request.
+    let data_setup = match &request.destination {
+        CloneRequestDestination::File(path) => match HelperListener::new() {
+            Ok(data_listener) => Some((data_listener, path.clone())),
+            Err(error) => {
+                on_event(Event::Failed { error });
+                child.wait();
+                return;
+            }
+        },
+        CloneRequestDestination::Drive(_) => None,
+    };
+    let destination_msg = match &request.destination {
+        CloneRequestDestination::Drive(device) => CloneDestination::Drive { device: device.clone() },
+        CloneRequestDestination::File(_) => {
+            let (data_listener, _) = data_setup
+                .as_ref()
+                .expect("data_setup is Some whenever the destination is File");
+            CloneDestination::File {
+                addr: data_listener.addr().to_string(),
+                token_path: data_listener.token_path().display().to_string(),
+            }
+        }
+    };
+    let verify = matches!(request.destination, CloneRequestDestination::Drive(_));
+
+    let connected = listener.accept(CONNECT_TIMEOUT, || child.is_running()).and_then(|mut conn| {
+        drop(listener); // deletes the main token file
+        conn.send(&IpcRequest::Clone {
+            source_device: request.source_device.clone(),
+            destination: destination_msg,
+            verify,
+            allow_system: request.allow_system,
+        })?;
+        Ok(conn)
+    });
+    let mut conn = match connected {
+        Ok(c) => c,
+        Err(error) => {
+            on_event(Event::Failed { error });
+            child.wait();
+            return;
+        }
+    };
+    // A clone has no image-frame channel for `Handle::cancel` to ride on
+    // (see `Handle::control`'s doc) — give it the main connection's writer
+    // instead.
+    if let Ok(writer) = conn.writer() {
+        *handle.control.lock().unwrap_or_else(|e| e.into_inner()) = Some(writer);
+    }
+    on_connected();
+
+    let file_error: SourceError = Arc::default();
+    if let Some((data_listener, path)) = data_setup {
+        let file_error = file_error.clone();
+        let handle = handle.clone();
+        std::thread::spawn(move || write_remote_file(data_listener, path, handle, file_error));
+    }
+
+    let mut finished = false;
+    while let Ok(Some(mut event)) = conn.recv::<Event>() {
+        if let Event::Failed { .. } = &event
+            && let Some(file_err) = file_error.lock().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            // A local failure writing the destination file is more specific
+            // than whatever the helper reports once this cancels it.
+            event = Event::Failed { error: file_err };
+        }
+        finished |= matches!(event, Event::Done { .. } | Event::Failed { .. });
+        on_event(event);
+        if finished {
+            break;
+        }
+    }
+    if !finished {
+        let error = EtcherError::new(
+            ErrorCode::ChildDied,
+            format!("the helper stopped unexpectedly{}", log_tail(&log_path)),
+        );
+        on_event(Event::Failed { error });
+    }
+    child.wait();
+}
+
+/// Accepts the helper's data connection for a `Clone` with a file
+/// destination and streams it straight into `path`, unprivileged — see
+/// [`etcher_core::ipc::CloneDestination::File`]'s doc for why this exists.
+/// A local failure here cancels the whole clone via `handle` and is
+/// recorded in `file_error` so the main event loop can report it instead of
+/// whatever generic failure the helper reports as a result.
+///
+/// Known gap, left as-is: if the helper fails (or the request is refused)
+/// before it ever reaches this data connection, this thread has no way to
+/// hear about that directly and just waits out `CONNECT_TIMEOUT` before
+/// giving up silently — harmless (the clone has already been reported
+/// failed by then), just not instant.
+#[cfg(feature = "gui")]
+fn write_remote_file(data_listener: HelperListener, path: PathBuf, handle: Handle, file_error: SourceError) {
+    let result = (|| -> Result<(), EtcherError> {
+        let data_conn = data_listener.accept(CONNECT_TIMEOUT, || !handle.cancelled.load(Ordering::Relaxed))?;
+        drop(data_listener); // deletes the data connection's own token file
+        let ack_writer = data_conn.writer()?;
+        let cancel = CancelToken::new();
+        let (mut stream, _root_position) = data_conn.into_image_stream(cancel);
+        let mut file = std::fs::File::create(&path)
+            .map_err(|e| EtcherError::io(format!("opening {}", path.display()), e))?;
+        std::io::copy(&mut stream, &mut file)
+            .map_err(|e| EtcherError::io(format!("writing {}", path.display()), e))?;
+        file.sync_all()
+            .map_err(|e| EtcherError::io(format!("flushing {}", path.display()), e))?;
+        send_line(&ack_writer, &CloneFileWritten)
+            .map_err(|e| EtcherError::io("confirming the clone finished", e))?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        *file_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
+        handle.cancel();
+    }
 }
 
 /// Reads and decompresses the image, sending it to the helper in frames.

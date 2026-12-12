@@ -54,7 +54,28 @@ impl VirtualDrive {
             .unwrap()
             .set_len(size_bytes)
             .unwrap();
+        Self::attach(backing)
+    }
 
+    /// Like [`Self::create`], but the backing file starts with `content`
+    /// already written (zero-padded out to `size_bytes`) — for `clone`
+    /// tests, which need something recognisable to read back out.
+    fn create_with_content(content: &[u8], size_bytes: u64) -> Self {
+        assert!(content.len() as u64 <= size_bytes);
+        let backing = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        std::fs::write(&backing, content).unwrap();
+        // `write` creates the file at exactly `content`'s length; grow it to
+        // the full device size (the new bytes read back as zero).
+        std::fs::File::options()
+            .write(true)
+            .open(&backing)
+            .unwrap()
+            .set_len(size_bytes)
+            .unwrap();
+        Self::attach(backing)
+    }
+
+    fn attach(backing: tempfile::TempPath) -> Self {
         let output = Command::new("hdiutil")
             .args([
                 "attach",
@@ -200,4 +221,115 @@ fn flash_a_real_virtual_drive_from_a_url() {
         .read_exact(&mut written)
         .unwrap();
     assert_eq!(written, fixture_bytes);
+}
+
+/// Clone's real-hardware counterpart to `flash_a_real_virtual_drive`: reads
+/// the whole `hdiutil`-attached virtual drive and writes it to a file,
+/// through `etcher_drives::open_for_read` + `etcher_flash::TargetReader` —
+/// the read-only path neither `flash` nor any existing test exercises.
+#[test]
+#[ignore = "needs a real macOS host with hdiutil; see the module doc comment"]
+fn clone_a_real_virtual_drive() {
+    let fixture_bytes = std::fs::read(fixture("images/etcher-test.img")).unwrap();
+    let size = 16 * 1024 * 1024;
+    let drive = VirtualDrive::create_with_content(&fixture_bytes, size);
+
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("clone-out.img");
+    let output = etcher(&[
+        "--json",
+        "clone",
+        "--from",
+        &drive.device,
+        "--to",
+        out.to_str().unwrap(),
+        "--yes",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    let written = std::fs::read(&out).unwrap();
+    assert_eq!(written.len() as u64, size);
+    assert_eq!(&written[..fixture_bytes.len()], &fixture_bytes[..]);
+    assert!(
+        written[fixture_bytes.len()..].iter().all(|&b| b == 0),
+        "the rest of the virtual drive should read back as zero"
+    );
+}
+
+/// `clone --from X --to X` (the same drive on both sides) must be refused
+/// before anything is read or written, not silently truncate the drive to
+/// whatever happened to already be on it. Compares the cooked (`/dev/diskN`)
+/// `--from` against the raw (`/dev/rdiskN`) `--to` spelling of the same
+/// drive, since that's the real reason the comparison happens after `find`
+/// (which already treats the two spellings as the same `Drive`) instead of
+/// a bare string comparison of the two arguments.
+#[test]
+#[ignore = "needs a real macOS host with hdiutil; see the module doc comment"]
+fn clone_refuses_the_source_drive_as_a_destination() {
+    let drive = VirtualDrive::create(4 * 1024 * 1024);
+    let raw = drive.raw();
+    let output = etcher(&[
+        "--json",
+        "clone",
+        "--from",
+        &drive.device,
+        "--to",
+        &raw,
+        "--yes",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+/// Clone's drive-to-drive path: `OpenDrives::open` with no `ImageRequirements
+/// .path` (there's no image, just a drive size), the destination unmount,
+/// and verification through a `BlockDevice` `Target` on both ends — none of
+/// which `clone_a_real_virtual_drive` (drive-to-file) or any flash test
+/// exercises.
+#[test]
+#[ignore = "needs a real macOS host with hdiutil; see the module doc comment"]
+fn clone_a_real_virtual_drive_to_another_virtual_drive() {
+    let fixture_bytes = std::fs::read(fixture("images/etcher-test.img")).unwrap();
+    let size = 16 * 1024 * 1024;
+    let source = VirtualDrive::create_with_content(&fixture_bytes, size);
+    let dest = VirtualDrive::create(size);
+
+    let output = etcher(&[
+        "--json",
+        "clone",
+        "--from",
+        &source.device,
+        "--to",
+        &dest.device,
+        "--yes",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    let mut written = vec![0u8; size as usize];
+    std::fs::File::open(dest.raw())
+        .unwrap()
+        .read_exact(&mut written)
+        .unwrap();
+    assert_eq!(&written[..fixture_bytes.len()], &fixture_bytes[..]);
+    assert!(
+        written[fixture_bytes.len()..].iter().all(|&b| b == 0),
+        "the rest of the destination drive should read back as zero"
+    );
 }
