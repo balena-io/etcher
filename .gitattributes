@@ -1,36 +1,17 @@
 # default
 * text
 
-# Javascript files must retain LF line-endings (to keep eslint happy)
-*.js text eol=lf
-*.jsx text eol=lf
-*.ts text eol=lf
-*.tsx text eol=lf
-# CSS and SCSS files must retain LF line-endings (to keep ensure-staged-sass.sh happy)
-*.css text eol=lf
-*.scss text eol=lf
-
 # Text files
-Dockerfile* text
-.dockerignore text
 .editorconfig text
-etcher text
 .git* text
-*.html text
 *.json text eol=lf
-*.cpp text
-*.h text
-*.gyp text
 LICENSE text
-Makefile text
 *.md text
 *.sh text
-*.bat text
 *.svg text
 *.yml text
 *.patch text
 *.txt text
-*.tpl text
 CODEOWNERS text
 *.plist text
 
@@ -57,8 +38,5 @@ CODEOWNERS text
 *.foo binary diff=hex
 *.eot binary diff=hex
 *.otf binary diff=hex
-*.woff binary diff=hex
-*.woff2 binary diff=hex
 *.ttf binary diff=hex
 xz-without-extension binary diff=hex
-wmic-output.txt binary diff=hex
