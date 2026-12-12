@@ -122,6 +122,27 @@ pub(crate) fn open_device(drive: &Drive) -> Result<crate::target::BlockDevice> {
     Ok(crate::target::BlockDevice::new(drive, file))
 }
 
+/// Opens the device unbuffered (`O_DIRECT`) but without `O_EXCL`: a clone
+/// source may still be mounted (reading it doesn't need exclusive access
+/// the way writing does, and `O_EXCL` would simply fail against a mounted
+/// block device).
+#[cfg(target_os = "linux")]
+pub(crate) fn open_device_read_only(drive: &Drive) -> Result<crate::target::BlockDevice> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(&drive.raw)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::PermissionDenied => EtcherError::new(
+                ErrorCode::Precondition,
+                format!("opening {} needs root (run with sudo)", drive.raw),
+            ),
+            _ => EtcherError::io(format!("opening {}", drive.raw), e),
+        })?;
+    Ok(crate::target::BlockDevice::new(drive, file))
+}
+
 /// Asks the kernel to re-read the new partition table, then unmounts
 /// anything a desktop automounter mounted from it.
 #[cfg(target_os = "linux")]
@@ -147,8 +168,12 @@ pub(crate) fn is_elevated() -> bool {
 fn to_drive(dev: &Value) -> Option<Drive> {
     let name = str_field(dev, "name")?;
     let kind = str_field(dev, "type").unwrap_or_default();
-    if kind != "disk" {
-        return None; // loop, rom, raid etc. are handled as virtual/unsupported.
+    // `loop` is let through (and picked up as virtual below, by name prefix)
+    // so `ETCHER_ALLOW_VIRTUAL_DRIVES` (crates/etcher-drives/src/lib.rs) can
+    // surface a `losetup`-attached test device the same way `hdiutil`-attached
+    // images are surfaced on macOS; rom, raid etc. stay unsupported.
+    if kind != "disk" && kind != "loop" {
+        return None;
     }
     let tran = str_field(dev, "tran").filter(|s| !s.is_empty());
     let removable = bool_field(dev, "rm");
@@ -184,7 +209,13 @@ fn to_drive(dev: &Value) -> Option<Drive> {
         size: u64_field(dev, "size").unwrap_or(0),
         block_size: u64_field(dev, "log-sec").unwrap_or(512) as u32,
         bus_type: tran.map(|t| t.to_uppercase()),
-        is_system: has_system_mount || !(removable || hotplug || is_usb || is_card),
+        // The "not removable, so probably the system disk" heuristic has no
+        // meaning for a virtual drive (there's no meaningful "bus" to ask),
+        // but an actual system mount still counts: a zram swap device or an
+        // nbd-backed root is virtual too, and must not lose that protection
+        // just because `ETCHER_ALLOW_VIRTUAL_DRIVES` makes virtual drives
+        // visible at all.
+        is_system: has_system_mount || (!is_virtual && !(removable || hotplug || is_usb || is_card)),
         is_read_only: bool_field(dev, "ro"),
         is_removable: removable || hotplug,
         is_usb,
@@ -243,8 +274,11 @@ mod tests {
           {"name":"/dev/loop0","type":"loop","size":4096,"mountpoint":"/snap/x","label":null}
         ]}"#;
         let drives = parse(json).unwrap();
-        assert_eq!(drives.len(), 2);
-        let (sda, sdb) = (&drives[0], &drives[1]);
+        // `loop0` is now parsed too (see `to_drive`'s doc comment on why):
+        // `lib.rs::list()`'s `ETCHER_ALLOW_VIRTUAL_DRIVES`-gated filter, not
+        // this raw parse, is what normally keeps it out of a real listing.
+        assert_eq!(drives.len(), 3);
+        let (sda, sdb, loop0) = (&drives[0], &drives[1], &drives[2]);
         assert!(sda.is_system);
         assert_eq!(sda.description, "ATA Samsung SSD 860");
         assert_eq!(sda.mountpoints.len(), 2);
@@ -252,6 +286,11 @@ mod tests {
         assert_eq!(sdb.size, 31_914_983_424);
         assert_eq!(sdb.mountpoints[0].label.as_deref(), Some("USB"));
         assert_eq!(sdb.bus_type.as_deref(), Some("USB"));
+        assert!(loop0.is_virtual);
+        assert!(
+            !loop0.is_system,
+            "a virtual drive is never a system drive, even unmounted and non-removable"
+        );
     }
 
     #[test]
@@ -273,6 +312,23 @@ mod tests {
         assert!(
             !drives[0].is_system,
             "an SD card without system mounts is a target"
+        );
+    }
+
+    #[test]
+    fn a_mounted_virtual_drive_still_counts_as_a_system_drive() {
+        // zram reports `type: disk` (unlike loop's `type: loop`), so it
+        // reaches `to_drive` either way; `/dev/zram0` makes it virtual by
+        // name. A real swap zram device, or an nbd-backed root, must not
+        // lose system-drive protection just because it's virtual.
+        let json = br#"{"blockdevices": [
+          {"name":"/dev/zram0","type":"disk","size":2147483648,"model":null,"vendor":null,"tran":null,"rm":false,"hotplug":false,"ro":false,"log-sec":4096,"mountpoint":"[SWAP]","label":null}
+        ]}"#;
+        let drives = parse(json).unwrap();
+        assert!(drives[0].is_virtual);
+        assert!(
+            drives[0].is_system,
+            "a mounted (swap) virtual drive is still a system drive"
         );
     }
 }
