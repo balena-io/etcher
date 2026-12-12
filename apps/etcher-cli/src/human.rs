@@ -107,6 +107,18 @@ pub fn print_drives(drives: &[AssessedDrive], hidden: usize) {
     }
 }
 
+#[cfg(feature = "usbboot")]
+pub fn print_usbboot_entries(entries: &[crate::usbboot::UsbbootEntry]) {
+    for e in entries {
+        let note = if e.supported {
+            ""
+        } else {
+            " (detected, but not supported by usbboot yet)"
+        };
+        println!("{:<24} {}{}", e.id, e.soc, note);
+    }
+}
+
 pub struct ProgressSink {
     bar: ProgressBar,
 }

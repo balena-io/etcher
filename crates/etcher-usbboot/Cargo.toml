@@ -1,0 +1,21 @@
+[package]
+name = "etcher-usbboot"
+description = "Raspberry Pi usbboot: brings a Compute Module in USB boot-loader mode up as an ordinary mass-storage drive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+etcher-core.workspace = true
+nusb = "0.2"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
