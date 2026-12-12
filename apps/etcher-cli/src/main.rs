@@ -297,26 +297,32 @@ fn notify_update(rx: std::sync::mpsc::Receiver<Option<update::UpdateNotice>>) {
     }
 }
 
-/// Bare `etcher`: the terminal UI when a person is at a terminal; otherwise
-/// a usage error (exit 2), so scripts and agents never land in a UI. One
-/// narrow exception (2026-12-11, packaging work): a double-clicked
-/// `Etcher.app` on macOS launches with no arguments and no TTY on stdin or
-/// stdout either, so without this it would hit the usage-error branch below
-/// and quit instantly — the window would never open. Detected by path
-/// (`current_exe()` inside `*.app/Contents/MacOS/`), not by TTY-ness, since
-/// a bundle launch has none; everything else (CLI commands, `etcher tui`,
-/// `etcher gui`, piping bare `etcher` from a script) is unaffected, since
-/// none of those run from inside an app bundle's own executable path.
+/// Bare `etcher`: the terminal UI when a person is at a terminal; the native
+/// GUI when it isn't (a double-clicked `Etcher.app`/`.desktop`/shortcut, a
+/// Dock/Start-menu/Spotlight launch — none of which has a TTY on stdin or
+/// stdout, on any of the three platforms); a usage error (exit 2) only for
+/// `--json`, so scripts and agents still never land in a UI. This widens
+/// what was, until 2026-12-12, a macOS-only exception for a packaged
+/// `Etcher.app` (detected by `current_exe()` path): that case already had
+/// no TTY either, so it's just the general "no TTY, not `--json`" rule's
+/// first instance, not a separate case anymore.
+///
+/// A genuinely headless launch (a cron job, a systemd service, an SSH
+/// session with no X forwarding, a CI step, an agent that forgot `--json`)
+/// must still fail fast rather than hang waiting for a display that will
+/// never appear — `linux_has_no_display_server`/`spawn_gui_watchdog` exist
+/// for exactly that; see their own doc comments for why it takes both.
 #[cfg_attr(not(any(feature = "tui", feature = "gui")), allow(unused_variables))]
 fn no_command(cli: &Cli) -> ExitCode {
-    #[cfg(feature = "gui")]
-    if running_from_macos_app_bundle() {
-        return finish(cli, gui::run(None));
-    }
     #[cfg(feature = "tui")]
     if !cli.json && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
         init_logging(cli.verbose, Some(&tui::log_path()));
         return finish(cli, tui::run(None, false));
+    }
+    #[cfg(feature = "gui")]
+    if !cli.json && !linux_has_no_display_server() {
+        spawn_gui_watchdog();
+        return finish(cli, gui::run(None));
     }
     Cli::command()
         .error(
@@ -326,18 +332,44 @@ fn no_command(cli: &Cli) -> ExitCode {
         .exit()
 }
 
-/// True only when this binary's own path is inside an `Etcher.app`'s
-/// `Contents/MacOS/`, i.e. it was launched as a packaged macOS app (a
-/// double-click, Spotlight, `open -a Etcher`, a Dock icon — none of which
-/// can pass `gui` as an argument, unlike a Linux `.desktop` `Exec=` line or
-/// a Windows shortcut's `Arguments=`). Never true for a plain `cargo run`
-/// or a CLI invocation elsewhere on disk.
+/// Fast, Linux-only check: true only when neither `DISPLAY` nor
+/// `WAYLAND_DISPLAY` is set, i.e. there is clearly no X11/Wayland socket to
+/// connect to — skips even trying to open the GUI rather than let
+/// `eframe`/`glow` attempt (and fail) a connection on its own. macOS and
+/// Windows have no equivalent reliable env-var signal (a window server/
+/// compositor is assumed present unless proven otherwise), so this always
+/// returns `false` there; `spawn_gui_watchdog` is what catches a missing
+/// display on those two.
 #[cfg(feature = "gui")]
-fn running_from_macos_app_bundle() -> bool {
-    cfg!(target_os = "macos")
-        && std::env::current_exe()
-            .ok()
-            .is_some_and(|path| path.to_string_lossy().contains(".app/Contents/MacOS/"))
+fn linux_has_no_display_server() -> bool {
+    cfg!(target_os = "linux")
+        && std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty())
+        && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty())
+}
+
+/// Spawns a background thread that ends the process if the GUI window
+/// never actually starts rendering within a few seconds — the backstop for
+/// what `linux_has_no_display_server` can't catch: macOS/Windows with no
+/// window server session (this sandbox, an SSH session, a service account),
+/// or a Linux `DISPLAY` that's set but stale/dead. `eframe::run_native`
+/// blocks the thread that calls it (required to be the main thread on
+/// macOS) with no built-in way to cancel it once called, so there is no
+/// cooperative way back from a hang — ending the whole process is the only
+/// way out. Confirmed needed: a bare, TTY-less launch in this sandbox (no
+/// display server at all) hung indefinitely without this.
+#[cfg(feature = "gui")]
+fn spawn_gui_watchdog() {
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        if !gui::has_started() {
+            eprintln!(
+                "error: a command is required (the terminal UI opens only in \
+                 a terminal, and the native GUI didn't start within 5s — is a \
+                 display available?)"
+            );
+            std::process::exit(2);
+        }
+    });
 }
 
 fn finish(cli: &Cli, result: Result<Exit, EtcherError>) -> ExitCode {

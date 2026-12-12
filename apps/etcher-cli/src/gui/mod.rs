@@ -138,6 +138,7 @@ mod clone;
 mod flash;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -1214,6 +1215,10 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Tells `no_command`'s watchdog the window is real (see `STARTED`'s
+        // doc comment) — cheap enough to store unconditionally every frame
+        // rather than guard it behind a one-time check.
+        STARTED.store(true, Ordering::Relaxed);
         self.drain();
         // Keep polling for drives even with no input (egui only redraws on
         // its own when something asks it to).
@@ -4293,10 +4298,24 @@ fn hold_modal_size(ui: &mut egui::Ui) {
     ui.set_min_height(full.height());
 }
 
+/// Set (every frame, from [`App::ui`]) once the window has actually started
+/// rendering — the signal `no_command`'s watchdog in `main.rs` polls to tell
+/// a genuinely-opened window apart from `eframe::run_native` hanging while
+/// it waits on a display server that was never there (no X11/Wayland
+/// socket, or no window server session at all on macOS/Windows), since that
+/// call blocks the calling thread with no built-in way to time it out.
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the window has started rendering yet (see [`STARTED`]).
+pub fn has_started() -> bool {
+    STARTED.load(Ordering::Relaxed)
+}
+
 /// Opens the GUI window. `image`: start with this file already selected.
 /// 800×480, not resizable — Etcher's own fixed size (`settings.ts`'s
 /// `DEFAULT_WIDTH`/`DEFAULT_HEIGHT`), confirmed from a real build.
 pub fn run(image: Option<PathBuf>) -> Result<Exit> {
+    STARTED.store(false, Ordering::Relaxed);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([800.0, 480.0])
