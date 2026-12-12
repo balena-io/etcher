@@ -90,8 +90,15 @@
 //!   and no "Settings" title text (a real screenshot of this panel shows
 //!   none, unlike `settings.tsx`'s own `titleElement`).
 //!
-//! **The Finish screen (2026-12-08, `flash_column`'s `Phase::Done`/
-//! `Phase::Failed`) is built**, as its own real two-pane layout
+//! **A third toggle, "Automatically check for updates" (2026-12-11), has no
+//! real-Etcher counterpart and, unlike the two above, is real**: backed by
+//! `crate::update::is_check_enabled`/`set_check_enabled` (a small persisted
+//! config file — see that module's doc for where). Turning it off also
+//! stops the header's own "Update available" link (see `header`'s doc)
+//! from ever appearing, since the background check itself is skipped.
+//!
+//! **The Finish screen (2026-12-08, its own `Phase::Done`/`Phase::Failed`
+//! branch above `steps_row`) is built**, as its own real two-pane layout
 //! (`finish_screen`/`finish_left_pane`), not the three-column main screen
 //! reused with its third column swapped. The right pane is a live
 //! `efp.balena.io/success-banner` webview in real Etcher; this file has no
@@ -244,6 +251,14 @@ enum Msg {
     /// The elevated-helper path only: the helper has connected, so
     /// `Phase::Authorising` can become `Phase::Running`.
     FlashConnected,
+    /// A newer release was found by the background update check (see
+    /// `crate::update`). Sent at most once per run.
+    UpdateAvailable(crate::update::UpdateNotice),
+    /// `begin_update_apply`'s background thread reached a new download/
+    /// verify stage — just the label, for a small status line.
+    UpdateApplyStage(String),
+    /// `begin_update_apply`'s background thread finished, either way.
+    UpdateApplyDone(Result<crate::update::apply::Applied>),
 }
 
 /// The drive-picker overlay (its own screen in real Etcher, not an inline
@@ -441,6 +456,27 @@ pub struct App {
     /// doesn't look like it silently reset itself. Never read anywhere
     /// else, never persisted to disk.
     settings_error_reporting: bool,
+    /// The settings panel's "Automatically check for updates" toggle —
+    /// unlike the two above, this one is real: backed by
+    /// `crate::update::is_check_enabled`/`set_check_enabled`, a small
+    /// persisted config file (see that module's doc). Not a real-Etcher
+    /// setting (it has no equivalent), so it has no `settings.tsx` source
+    /// to match the wording or position of.
+    settings_update_check: bool,
+    /// Set at most once per run, by `Msg::UpdateAvailable`.
+    update_notice: Option<crate::update::UpdateNotice>,
+    /// State of a "Restart to update" click, if one has happened this run.
+    /// Separate from `phase`: an update apply is its own background
+    /// operation, not a flash/clone.
+    update_apply: UpdateApply,
+}
+
+/// Where a "Restart to update" click is, mirroring `Phase`'s own shape but
+/// kept separate since it tracks a different background operation.
+enum UpdateApply {
+    Idle,
+    Applying { status: String },
+    Failed(String),
 }
 
 impl App {
@@ -469,6 +505,9 @@ impl App {
             last_write_speed: None,
             other_source_hovered: false,
             settings_error_reporting: false,
+            settings_update_check: crate::update::is_check_enabled(),
+            update_notice: None,
+            update_apply: UpdateApply::Idle,
         }
     }
 
@@ -481,6 +520,13 @@ impl App {
                     return;
                 }
                 std::thread::sleep(DRIVE_POLL);
+            }
+        });
+        let update_tx = tx.clone();
+        std::thread::spawn(move || {
+            let rx = crate::update::spawn_check(env!("CARGO_PKG_VERSION"));
+            if let Ok(Some(notice)) = rx.recv() {
+                let _ = update_tx.send(Msg::UpdateAvailable(notice));
             }
         });
         let mut app = Self::bare(tx, rx);
@@ -637,6 +683,22 @@ impl App {
                         };
                     }
                 }
+                Msg::UpdateAvailable(notice) => self.update_notice = Some(notice),
+                Msg::UpdateApplyStage(status) => {
+                    self.update_apply = UpdateApply::Applying { status };
+                }
+                Msg::UpdateApplyDone(result) => match result {
+                    Ok(crate::update::apply::Applied::Relaunch { path }) => {
+                        crate::update::apply::relaunch(&path);
+                        std::process::exit(0);
+                    }
+                    Ok(crate::update::apply::Applied::LaunchedInstaller) => {
+                        std::process::exit(0);
+                    }
+                    Err(error) => {
+                        self.update_apply = UpdateApply::Failed(error.message);
+                    }
+                },
             }
         }
         if changed {
@@ -793,6 +855,31 @@ impl App {
             if let Err(error) = result {
                 let _ = tx.send(Msg::Flash(Event::Failed { error }));
             }
+        });
+    }
+
+    /// Starts the self-update download/install in a background thread.
+    /// Only called when idle (never mid-flash/clone/authorising) — gated at
+    /// the one call site in `header`, not here, since this function has no
+    /// way to know what "busy" means for every caller.
+    fn begin_update_apply(&mut self) {
+        let Some(notice) = self.update_notice.clone() else {
+            return;
+        };
+        self.update_apply = UpdateApply::Applying {
+            status: "Checking…".to_string(),
+        };
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let cancel = CancelToken::new();
+            let stage_tx = tx.clone();
+            let sink = move |event: Event| {
+                if let Event::StageChanged(stage) = event {
+                    let _ = stage_tx.send(Msg::UpdateApplyStage(stage.title));
+                }
+            };
+            let result = crate::update::apply::apply_update(&notice, &sink, &cancel);
+            let _ = tx.send(Msg::UpdateApplyDone(result));
         });
     }
 
@@ -1214,6 +1301,89 @@ impl App {
     fn header(&mut self, ui: &mut egui::Ui) {
         ui.add_space(16.0);
         ui.columns(3, |columns| {
+            // Not a real-Etcher element (no equivalent in `MainPage.tsx`'s
+            // header): when `update_notice` is set, a small hyperlink to
+            // the release page, left-aligned and vertically centered with
+            // the logo/icons on the same row. Empty otherwise, so the logo
+            // stays centered exactly as before on the (overwhelmingly
+            // common) no-update-available frame.
+            if let Some(notice) = self.update_notice.clone() {
+                // Only offer the one-click "Restart to update" when idle
+                // (never mid-flash/clone/authorising, per the advisor's
+                // guidance) and when this install can actually self-update
+                // (`.deb`/`.rpm` and anything unrecognised stay a plain
+                // link — see `update::apply`'s module doc). Snapshotted as
+                // owned data before the nested `ui` closure below, so the
+                // click handler (which needs `&mut self`) never has to run
+                // while something here still holds an immutable borrow of
+                // `self.update_apply`.
+                let idle = matches!(self.phase, Phase::Idle);
+                let self_updatable = idle
+                    && crate::update::apply::how_to_update() != crate::update::apply::Method::ManualLink;
+                enum Display {
+                    Idle,
+                    Applying(String),
+                    Failed(String),
+                }
+                let display = match &self.update_apply {
+                    UpdateApply::Idle => Display::Idle,
+                    UpdateApply::Applying { status } => Display::Applying(status.clone()),
+                    UpdateApply::Failed(message) => Display::Failed(message.clone()),
+                };
+                let mut clicked = false;
+                columns[0].with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add_space(20.0);
+                    match display {
+                        Display::Applying(status) => {
+                            ui.add(egui::Spinner::new().size(12.0));
+                            ui.label(
+                                egui::RichText::new(format!("Updating… {status}"))
+                                    .color(palette::WARNING)
+                                    .size(12.0),
+                            );
+                        }
+                        Display::Failed(message) => {
+                            ui.label(
+                                egui::RichText::new(format!("Update failed: {message}"))
+                                    .color(palette::WARNING)
+                                    .size(12.0),
+                            );
+                            ui.add(egui::Hyperlink::from_label_and_url(
+                                egui::RichText::new("Download manually")
+                                    .color(palette::WARNING)
+                                    .size(12.0),
+                                notice.url.clone(),
+                            ));
+                        }
+                        Display::Idle if self_updatable => {
+                            clicked = ui
+                                .link(
+                                    egui::RichText::new(format!(
+                                        "Restart to update (v{})",
+                                        notice.version
+                                    ))
+                                    .color(palette::WARNING)
+                                    .size(12.0),
+                                )
+                                .clicked();
+                        }
+                        Display::Idle => {
+                            ui.add(egui::Hyperlink::from_label_and_url(
+                                egui::RichText::new(format!(
+                                    "Update available (v{})",
+                                    notice.version
+                                ))
+                                .color(palette::WARNING)
+                                .size(12.0),
+                                notice.url.clone(),
+                            ));
+                        }
+                    }
+                });
+                if clicked {
+                    self.begin_update_apply();
+                }
+            }
             columns[1].with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
                 // `header_icon`'s hit box is 32px tall with its 24px glyph
                 // centered inside (visual center 16px down from the top);
@@ -2631,6 +2801,7 @@ impl App {
         }
         let mut close = false;
         let mut error_reporting = self.settings_error_reporting;
+        let mut update_check = self.settings_update_check;
 
         egui::Window::new("Settings")
             .title_bar(false)
@@ -2673,6 +2844,20 @@ impl App {
                             "Trim unallocated space on raw images (in ext-type partitions)",
                         )
                         .color(palette::TEXT_ON_LIGHT),
+                    );
+                });
+                ui.add_space(14.0);
+                // Not a real-Etcher setting (no `settings.tsx` equivalent):
+                // unlike the two rows above, this one is real —
+                // `crate::update::set_check_enabled` persists it to a small
+                // config file, read back by `is_check_enabled` at the start
+                // of every future update check (see that module's doc).
+                ui.horizontal(|ui| {
+                    toggle_switch(ui, &mut update_check);
+                    ui.add_space(12.0);
+                    ui.label(
+                        egui::RichText::new("Automatically check for updates")
+                            .color(palette::TEXT_ON_LIGHT),
                     );
                 });
                 // `settings.tsx`'s own `mt={18}` on the GitHub/version row.
@@ -2723,6 +2908,10 @@ impl App {
             });
 
         self.settings_error_reporting = error_reporting;
+        if update_check != self.settings_update_check {
+            self.settings_update_check = update_check;
+            crate::update::set_check_enabled(update_check);
+        }
         if close {
             self.modal = Modal::None;
         }

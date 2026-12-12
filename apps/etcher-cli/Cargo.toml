@@ -68,11 +68,21 @@ indicatif.workspace = true
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"], optional = true }
 rfd = { version = "0.18", optional = true }
 schemars.workspace = true
+# Update check (apps/etcher-cli/src/update.rs): GitHub's releases API.
+# Already a workspace dependency via etcher-image's own flash-from-URL
+# feature; reused here rather than adding a second HTTP stack.
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Verifying a downloaded update asset against its published SHA256SUMS line
+# (apps/etcher-cli/src/update/apply.rs) — a real cryptographic hash, unlike
+# the xxh3 checksum etcher-flash uses for post-write verification (that one
+# only needs to catch accidental corruption, not a tampered download).
+sha2.workspace = true
 tempfile.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+ureq.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

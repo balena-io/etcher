@@ -13,6 +13,7 @@ mod helper;
 mod human;
 #[cfg(feature = "tui")]
 mod tui;
+mod update;
 mod write;
 
 use std::io::IsTerminal;
@@ -62,6 +63,22 @@ enum Command {
     Clone(CloneArgs),
     /// Print the JSON Schemas of `--json` output.
     Schema,
+    /// Check for a newer release, and install it with `--yes`.
+    ///
+    /// Notify-only otherwise: this always does a fresh check (unlike the
+    /// background notice the other commands and front ends show, this
+    /// ignores ETCHER_DISABLE_UPDATE_CHECK and the persisted toggle — an
+    /// explicit `etcher update` always actually checks). Self-installing is
+    /// only possible for an AppImage or a macOS `.app`; a `.msi` install
+    /// downloads and launches the real Windows Installer instead of
+    /// restarting in place, and `.deb`/`.rpm` installs (and anything this
+    /// doesn't recognise) report a plain download link — see
+    /// `update::apply`'s module doc for why those aren't self-installed.
+    Update {
+        /// Actually install the update, if one is available.
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
     /// Open the interactive terminal UI (what `etcher` alone does in a terminal).
     #[cfg(feature = "tui")]
     Tui {
@@ -196,8 +213,21 @@ impl From<ErrorCode> for Exit {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // Spawned before the real command runs, read back only just before exit
+    // (see `notify_update`): one-shot commands are never slowed down or
+    // changed by this, and `--json` never sees it at all — stdout's NDJSON/
+    // single-object contract stays untouched either way.
+    let update_check = (!cli.json).then(|| update::spawn_check(env!("CARGO_PKG_VERSION")));
+    let exit = run(&cli);
+    if let Some(rx) = update_check {
+        notify_update(rx);
+    }
+    exit
+}
+
+fn run(cli: &Cli) -> ExitCode {
     let Some(command) = &cli.command else {
-        return no_command(&cli);
+        return no_command(cli);
     };
     let log_file = match command {
         Command::Helper { log_file, .. } => log_file.clone(),
@@ -217,6 +247,7 @@ fn main() -> ExitCode {
         Command::Flash(args) => run_flash(args, cli.json),
         Command::Clone(args) => run_clone(args, cli.json),
         Command::Schema => schema(),
+        Command::Update { yes } => run_update(*yes, cli.json),
         #[cfg(feature = "tui")]
         Command::Tui { image } => tui::run(image.clone(), cli.json),
         #[cfg(feature = "gui")]
@@ -228,7 +259,24 @@ fn main() -> ExitCode {
             ..
         } => helper::run(connect, token_file, *detach),
     };
-    finish(&cli, result)
+    finish(cli, result)
+}
+
+/// Prints a one-line stderr warning if a newer version was already found by
+/// the time the command is done — never blocks, and never affects the
+/// command's own exit code. A bounded wait (not an unbounded `recv()`):
+/// most real commands (flash, clone, a download) easily outlast the check,
+/// but a near-instant one (`etcher schema`) might not, in which case this
+/// silently finds nothing this time — same as "no update" — and the next
+/// invocation picks up the result once the cache refresh (started here)
+/// finishes in the background.
+fn notify_update(rx: std::sync::mpsc::Receiver<Option<update::UpdateNotice>>) {
+    if let Ok(Some(notice)) = rx.recv_timeout(std::time::Duration::from_millis(200)) {
+        eprintln!(
+            "warning: a newer version of Etcher is available (v{}): {}",
+            notice.version, notice.url
+        );
+    }
 }
 
 /// Bare `etcher`: the terminal UI when a person is at a terminal; otherwise
@@ -331,6 +379,18 @@ struct InspectOutput<'a> {
     #[serde(flatten)]
     metadata: &'a SourceMetadata,
     balena: Option<BalenaImage>,
+}
+
+/// `etcher update --json` output: one plain JSON object, same convention as
+/// `InspectOutput`/`drives list`'s (not an NDJSON event stream) — download/
+/// apply progress during `--yes` goes to stderr instead (see `run_update`).
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct UpdateOutput {
+    current_version: String,
+    latest_version: String,
+    applied: bool,
+    message: String,
 }
 
 /// Drops every event after the first `Done`/`Failed`. Needed only for a
@@ -756,12 +816,109 @@ fn resolve(path: &Path) -> PathBuf {
         .unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// Checks for a newer release and, with `--yes`, installs it. See
+/// `Command::Update`'s doc for the user-facing behavior and
+/// `update::apply`'s module doc for the security model behind it.
+fn run_update(yes: bool, json: bool) -> Result<Exit, EtcherError> {
+    let current_version = env!("CARGO_PKG_VERSION");
+    let tag = update::fetch_latest_release_tag().ok_or_else(|| {
+        EtcherError::new(
+            ErrorCode::Unreachable,
+            "could not check for a new release; check the network connection",
+        )
+    })?;
+    let Some(notice) = update::notice_for(current_version, &tag) else {
+        print_update_output(
+            json,
+            &UpdateOutput {
+                current_version: current_version.to_string(),
+                latest_version: current_version.to_string(),
+                applied: false,
+                message: format!("Etcher v{current_version} is already up to date."),
+            },
+        );
+        return Ok(Exit::Success);
+    };
+
+    if !yes {
+        let message = match update::apply::how_to_update() {
+            update::apply::Method::ManualLink => format!(
+                "a newer version (v{}) is available; download it from {}",
+                notice.version, notice.url
+            ),
+            _ => format!(
+                "a newer version (v{}) is available; run `etcher update --yes` to install it",
+                notice.version
+            ),
+        };
+        return Err(EtcherError::new(ErrorCode::Precondition, message));
+    }
+
+    let cancel = CancelToken::new();
+    let events: Box<dyn EventSink> = if json {
+        Box::new(NdjsonSink::new(std::io::stderr()))
+    } else {
+        Box::new(human::StagePrinter::new())
+    };
+    let applied = update::apply::apply_update(&notice, events.as_ref(), &cancel)?;
+
+    match applied {
+        update::apply::Applied::LaunchedInstaller => {
+            print_update_output(
+                json,
+                &UpdateOutput {
+                    current_version: current_version.to_string(),
+                    latest_version: notice.version.clone(),
+                    applied: true,
+                    message: "the Windows Installer has been launched; follow its prompts to finish updating"
+                        .to_string(),
+                },
+            );
+            Ok(Exit::Success)
+        }
+        update::apply::Applied::Relaunch { path } => {
+            // Report success before attempting the relaunch itself: a
+            // failed relaunch (an unusual environment, a blocked spawn)
+            // shouldn't turn an update that already succeeded into a
+            // reported failure — the new version is already installed
+            // either way; only *restarting into it automatically* might
+            // not have worked.
+            print_update_output(
+                json,
+                &UpdateOutput {
+                    current_version: current_version.to_string(),
+                    latest_version: notice.version.clone(),
+                    applied: true,
+                    message: format!(
+                        "Etcher has been updated to v{} and will now restart.",
+                        notice.version
+                    ),
+                },
+            );
+            update::apply::relaunch(&path);
+            Ok(Exit::Success)
+        }
+    }
+}
+
+fn print_update_output(json: bool, output: &UpdateOutput) {
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(output).expect("update output serialises")
+        );
+    } else {
+        println!("{}", output.message);
+    }
+}
+
 fn schema() -> Result<Exit, EtcherError> {
     let schemas = serde_json::json!({
         "event": schemars::schema_for!(Event),
         "sourceMetadata": schemars::schema_for!(SourceMetadata),
         "imageInspect": schemars::schema_for!(InspectOutput<'static>),
         "drives": schemars::schema_for!(Vec<AssessedDrive>),
+        "update": schemars::schema_for!(UpdateOutput),
     });
     println!(
         "{}",

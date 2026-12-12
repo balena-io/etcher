@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use etcher_core::Result;
+use etcher_core::{Event, Result};
 use etcher_drives::{ImageRequirements, Severity, Status};
 use etcher_image::{BalenaBoot, Image, SOURCE_EXTENSIONS, SourceMetadata};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -64,6 +64,7 @@ enum Modal {
         lines: Vec<Line<'static>>,
     },
     CancelFlash,
+    ConfirmUpdate,
 }
 
 pub struct App {
@@ -95,6 +96,24 @@ pub struct App {
     modal: Option<Modal>,
     /// A one-off message in the footer, cleared by the next key.
     status: Option<String>,
+    /// Set at most once per run, by `Msg::UpdateAvailable`. No toggle to
+    /// turn this off lives here — the terminal UI has no settings screen to
+    /// put one in (see `crate::update`'s module doc); `ETCHER_DISABLE_UPDATE_CHECK`
+    /// and the GUI's persisted toggle (`update::is_check_enabled`) are both
+    /// checked before this message is ever sent at all.
+    update_notice: Option<crate::update::UpdateNotice>,
+    /// State of a "press U to install" action, if one has happened this
+    /// run. Separate from `flash.phase`: an update apply is its own
+    /// background operation, not a flash.
+    update_apply: UpdateApply,
+}
+
+/// Where a self-update-apply action is, mirroring `flash::Phase`'s shape
+/// but kept separate since it tracks a different background operation.
+enum UpdateApply {
+    Idle,
+    Applying { status: String },
+    Failed(String),
 }
 
 impl App {
@@ -119,6 +138,8 @@ impl App {
             flash: FlashStep::new(),
             modal: None,
             status: None,
+            update_notice: None,
+            update_apply: UpdateApply::Idle,
         }
     }
 
@@ -196,6 +217,31 @@ impl App {
         self.flash.start(terminal, request, self.tx.clone());
     }
 
+    /// Starts the self-update download/install in a background thread.
+    /// Only called from `Modal::ConfirmUpdate`'s "yes", itself only
+    /// reachable when `can_self_update()` was true at the moment `u` was
+    /// pressed.
+    fn begin_update_apply(&mut self) {
+        let Some(notice) = self.update_notice.clone() else {
+            return;
+        };
+        self.update_apply = UpdateApply::Applying {
+            status: "Checking…".to_string(),
+        };
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let cancel = etcher_core::CancelToken::new();
+            let stage_tx = tx.clone();
+            let sink = move |event: Event| {
+                if let Event::StageChanged(stage) = event {
+                    let _ = stage_tx.send(Msg::UpdateApplyStage(stage.title));
+                }
+            };
+            let result = crate::update::apply::apply_update(&notice, &sink, &cancel);
+            let _ = tx.send(Msg::UpdateApplyDone(result));
+        });
+    }
+
     pub fn on_msg(&mut self, msg: Msg) {
         match msg {
             Msg::ImageOpened { path, result } => {
@@ -236,6 +282,26 @@ impl App {
             }
             Msg::FlashConnected => self.flash.on_connected(),
             Msg::Flash(event) => self.flash.on_event(event),
+            Msg::UpdateAvailable(notice) => self.update_notice = Some(notice),
+            Msg::UpdateApplyStage(status) => {
+                self.update_apply = UpdateApply::Applying { status };
+            }
+            Msg::UpdateApplyDone(result) => match result {
+                // `self.quit = true` (not `std::process::exit`): lets
+                // `event_loop` exit its own loop normally so `mod.rs`'s
+                // `run()` still restores the terminal before this process
+                // goes away.
+                Ok(crate::update::apply::Applied::Relaunch { path }) => {
+                    crate::update::apply::relaunch(&path);
+                    self.quit = true;
+                }
+                Ok(crate::update::apply::Applied::LaunchedInstaller) => {
+                    self.quit = true;
+                }
+                Err(error) => {
+                    self.update_apply = UpdateApply::Failed(error.message);
+                }
+            },
         }
     }
 
@@ -320,6 +386,7 @@ impl App {
             match modal {
                 Modal::ConfirmFlash { request, .. } if yes => self.pending_flash = Some(request),
                 Modal::CancelFlash if yes => self.flash.cancel(),
+                Modal::ConfirmUpdate if yes => self.begin_update_apply(),
                 modal if !no => self.modal = Some(modal),
                 _ => {}
             }
@@ -383,8 +450,23 @@ impl App {
             KeyCode::BackTab => self.goto(Step::ALL[(self.step.index() + 2) % 3]),
             KeyCode::Char(c @ '1'..='3') => self.goto(Step::ALL[c as usize - '1' as usize]),
             KeyCode::Char('q') => self.request_quit(),
+            KeyCode::Char('u') if self.can_self_update() => {
+                self.modal = Some(Modal::ConfirmUpdate);
+            }
             _ => {}
         }
+    }
+
+    /// Whether "press U to install" should do anything right now: a notice
+    /// is in, nothing else is already applying, this install can actually
+    /// self-update (`.deb`/`.rpm` and anything unrecognised stay a plain
+    /// link — see `update::apply`'s module doc), and — per the advisor's
+    /// guidance — the UI is idle, never mid-flash/authorising.
+    fn can_self_update(&self) -> bool {
+        self.update_notice.is_some()
+            && matches!(self.update_apply, UpdateApply::Idle)
+            && matches!(self.flash.phase, flash::Phase::Idle { .. })
+            && crate::update::apply::how_to_update() != crate::update::apply::Method::ManualLink
     }
 
     fn image_key(&mut self, key: KeyEvent) -> bool {
@@ -539,16 +621,42 @@ impl App {
             Constraint::Length(1),
         ])
         .areas(frame.area());
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                " Etcher".bold(),
-                Span::styled(
-                    " · flash and clone disk images",
-                    theme::MUTED,
-                ),
-            ])),
-            header,
-        );
+        match &self.update_notice {
+            Some(notice) => {
+                let right_text = match &self.update_apply {
+                    UpdateApply::Applying { status } => format!("updating… {status} "),
+                    UpdateApply::Failed(message) => format!("update failed: {message} "),
+                    UpdateApply::Idle if self.can_self_update() => {
+                        format!("update available: v{} (press u to install) ", notice.version)
+                    }
+                    UpdateApply::Idle => format!("update available: v{} ", notice.version),
+                };
+                let [left, right] = Layout::horizontal([
+                    Constraint::Fill(1),
+                    Constraint::Length(right_text.len() as u16),
+                ])
+                .areas(header);
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        " Etcher".bold(),
+                        Span::styled(" · flash and clone disk images", theme::MUTED),
+                    ])),
+                    left,
+                );
+                frame.render_widget(
+                    Paragraph::new(Line::styled(right_text, theme::WARN))
+                        .alignment(ratatui::layout::Alignment::Right),
+                    right,
+                );
+            }
+            None => frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    " Etcher".bold(),
+                    Span::styled(" · flash and clone disk images", theme::MUTED),
+                ])),
+                header,
+            ),
+        }
 
         let main = if body.width >= SIDEBAR_MIN_WIDTH {
             let [sidebar, main] =
@@ -622,6 +730,22 @@ impl App {
                 "y cancel the flash · n keep going",
                 false,
             ),
+            Some(Modal::ConfirmUpdate) => {
+                let version = self
+                    .update_notice
+                    .as_ref()
+                    .map(|n| n.version.as_str())
+                    .unwrap_or("?");
+                theme::dialog(
+                    frame,
+                    &format!("Install v{version} and restart?"),
+                    vec![Line::from(
+                        "Etcher will download, verify, and restart into the new version.",
+                    )],
+                    "y install it · n cancel",
+                    false,
+                )
+            }
             None => {}
         }
     }
