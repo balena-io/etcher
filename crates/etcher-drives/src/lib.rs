@@ -42,10 +42,17 @@ use etcher_core::Result;
 
 /// Lists physical drives, system drives included (callers decide whether to
 /// show them). Sorted with non-system drives first.
+///
+/// Virtual drives (disk images attached with `hdiutil attach`, loop devices,
+/// …) are skipped unless `ETCHER_ALLOW_VIRTUAL_DRIVES` is set in the
+/// environment. That variable exists only so e2e tests can flash a real
+/// `etcher` process at an `hdiutil`-attached image without touching real
+/// hardware; nothing in normal operation should ever set it.
 pub fn list() -> Result<Vec<Drive>> {
+    let allow_virtual = std::env::var_os("ETCHER_ALLOW_VIRTUAL_DRIVES").is_some();
     let mut drives: Vec<Drive> = platform::list()?
         .into_iter()
-        .filter(|d| !d.is_virtual && d.size > 0)
+        .filter(|d| (allow_virtual || !d.is_virtual) && d.size > 0)
         .collect();
     drives.sort_by(|a, b| a.is_system.cmp(&b.is_system).then(a.device.cmp(&b.device)));
     Ok(drives)

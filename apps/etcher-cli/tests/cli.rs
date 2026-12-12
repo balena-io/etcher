@@ -1,7 +1,11 @@
 //! CLI contract tests: exit codes and `--json` output are what agents rely on.
 
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use etcher_core::{ErrorCode, Event};
 
@@ -9,6 +13,36 @@ fn fixture(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures")
         .join(rel)
+}
+
+/// Serves `body` once, as `200 OK` with a `Content-Length`, to the first
+/// connection it gets, then stops. Returns the URL to fetch it from.
+fn serve_once(body: Vec<u8>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/etcher-test.img", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            loop {
+                let mut header = String::new();
+                let _ = reader.read_line(&mut header);
+                if header.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(&body);
+            let _ = stream.flush();
+        }
+    });
+    url
 }
 
 fn etcher(args: &[&str]) -> Output {
@@ -121,6 +155,237 @@ fn inspect_json() {
     assert_eq!(meta["size"], 5_242_880);
     assert_eq!(meta["formats"], serde_json::json!(["xz"]));
     assert_eq!(meta["partitionTable"]["type"], "mbr");
+}
+
+#[test]
+fn flash_from_url_downloads_then_flashes() {
+    let body = std::fs::read(fixture("images/etcher-test.img")).unwrap();
+    let url = serve_once(body.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.img");
+    let output = etcher(&["--json", "flash", &url, "--to", out.to_str().unwrap()]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read(out).unwrap(), body);
+    assert!(
+        events(&output)
+            .iter()
+            .any(|e| matches!(e, Event::StageChanged(s) if s.title == "Downloading")),
+        "{:?}",
+        events(&output)
+    );
+}
+
+/// Proves the download and the flash actually overlap (download+flash
+/// pipelining), not just that `flash <url>` eventually works — which the
+/// test above already covers just as well whether or not they overlap.
+/// A server sends half the image, then withholds the rest until this test
+/// explicitly releases it; meanwhile it polls the destination file for any
+/// bytes at all. A non-pipelined implementation downloads the whole image
+/// before creating any writer, so it could never grow that file before the
+/// release — the poll loop would simply run out its deadline. Either way,
+/// the release always happens (so the server, and so the child process,
+/// can't hang the test itself), and the real assertion is on `overlapped`.
+#[test]
+fn flash_from_url_overlaps_downloading_with_writing() {
+    let body = std::fs::read(fixture("images/etcher-test.img")).unwrap();
+    let half = body.len() / 2;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/etcher-test.img", listener.local_addr().unwrap());
+
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let server_release = release.clone();
+    let server_body = body.clone();
+    std::thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            loop {
+                let mut header = String::new();
+                let _ = reader.read_line(&mut header);
+                if header.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                server_body.len()
+            );
+            let _ = stream.write_all(&server_body[..half]);
+            let _ = stream.flush();
+
+            let (lock, cvar) = &*server_release;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                let (guard, timeout) = cvar
+                    .wait_timeout(released, Duration::from_secs(30))
+                    .unwrap();
+                released = guard;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+            let _ = stream.write_all(&server_body[half..]);
+            let _ = stream.flush();
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.img");
+    let child = Command::new(env!("CARGO_BIN_EXE_etcher"))
+        .args([
+            "--json",
+            "flash",
+            &url,
+            "--to",
+            out.to_str().unwrap(),
+            "--yes",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut overlapped = false;
+    while Instant::now() < deadline {
+        if let Ok(meta) = std::fs::metadata(&out)
+            && meta.len() > 0
+        {
+            overlapped = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let (lock, cvar) = &*release;
+    *lock.lock().unwrap() = true;
+    cvar.notify_all();
+
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        overlapped,
+        "destination file never grew before the download's second half was released"
+    );
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(std::fs::read(&out).unwrap(), body);
+}
+
+/// A zip's entry data (what the flash actually reads) ends well before the
+/// rest of the file — its central directory and end-of-central-directory
+/// record — finishes downloading, so the flash can emit `Done` while the
+/// download thread is still writing that trailer and emitting its own
+/// `StageChanged`. The CLI contract (`--json`'s last event is always
+/// `Done`/`Failed`) depends on that race not leaking through; this
+/// regression-tests the `TerminalGate` that closes it.
+#[test]
+fn flash_from_a_zip_url_keeps_done_as_the_last_event_even_if_the_trailer_lags() {
+    let zip = std::fs::read(fixture("zip/zip-directory-etcher-test-only.zip")).unwrap();
+    let reference = std::fs::read(fixture("images/etcher-test.img")).unwrap();
+    // Comfortably more than one end-of-central-directory record (22 bytes)
+    // plus this zip's one central-directory entry.
+    let withheld = 200;
+    assert!(zip.len() > withheld);
+    let (head, tail) = zip.split_at(zip.len() - withheld);
+    let head = head.to_vec();
+    let tail = tail.to_vec();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/img.zip", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            loop {
+                let mut header = String::new();
+                let _ = reader.read_line(&mut header);
+                if header.trim().is_empty() {
+                    break;
+                }
+            }
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                head.len() + tail.len()
+            );
+            let _ = stream.write_all(&head);
+            let _ = stream.flush();
+            std::thread::sleep(Duration::from_millis(500));
+            let _ = stream.write_all(&tail);
+            let _ = stream.flush();
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.img");
+    let output = etcher(&[
+        "--json",
+        "flash",
+        &url,
+        "--to",
+        out.to_str().unwrap(),
+        "--yes",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read(&out).unwrap(), reference);
+
+    let events = events(&output);
+    assert!(
+        matches!(events.last(), Some(Event::Done { .. })),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn inspect_from_url() {
+    let body = std::fs::read(fixture("images/etcher-test.img")).unwrap();
+    let url = serve_once(body);
+    let output = etcher(&["--json", "image", "inspect", &url]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let meta: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(meta["size"], 5_242_880);
+}
+
+#[test]
+fn etcher_scheme_links_are_unwrapped() {
+    let body = std::fs::read(fixture("images/etcher-test.img")).unwrap();
+    let url = serve_once(body);
+    let link = format!("etcher://{url}");
+    let output = etcher(&["--json", "image", "inspect", &link]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn etcher_scheme_to_a_local_path_is_refused() {
+    let output = etcher(&["--json", "image", "inspect", "etcher:///etc/passwd"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(matches!(
+        events(&output).as_slice(),
+        [Event::Failed { error }] if error.code == ErrorCode::InvalidSource
+    ));
 }
 
 #[test]

@@ -11,26 +11,32 @@ See [`docs/architecture.md`](docs/architecture.md) for the full design and roadm
 
 ## Status
 
-As of 2026-11-19 ([`CLAUDE.md`](CLAUDE.md) has the detailed hand-over):
+As of 2026-12-07 ([`CLAUDE.md`](CLAUDE.md) has the detailed hand-over;
+[`docs/etcher-parity.md`](docs/etcher-parity.md) tracks the Etcher-parity
+milestone specifically — a feature-by-feature checklist, not duplicated
+here):
 
 | Crate | What it does | State |
 |---|---|---|
 | `carver-core` | Event/progress/stage protocol, error codes, cancellation | ✅ |
-| `carver-image` | Raw, gzip, bzip2, xz, zstd, zip (nested too), MBR/GPT, `.meta` manifest, bmap; balenaOS boot partition (device type, version, `config.json`) | ✅ (DMG and HTTP sources not yet) |
+| `carver-image` | Raw, gzip, bzip2, xz, zstd, zip (nested too), MBR/GPT, `.meta` manifest, bmap; balenaOS boot partition (device type, version, `config.json`); `http(s)://` and `etcher://` URL sources. The CLI pipelines a URL flash (writing as it downloads) instead of downloading fully first; the terminal UI and GUI still download fully first | ✅ (DMG not yet) |
 | `carver-flash` | Write to many destinations in parallel, retries, xxh3 verification, sparse (bmap) writes that skip unmapped regions | ✅ |
-| `carver-drives` | Drive listing (macOS IOKit, Linux `lsblk`, Windows IOCTLs), Etcher's drive/image checks, unmount/lock and unbuffered raw writes | 🚧 built on all three; no real drive written yet (see macOS caveat below) |
+| `carver-drives` | Drive listing (macOS IOKit, Linux `lsblk`, Windows IOCTLs), Etcher's drive/image checks, unmount/lock and unbuffered raw writes | ✅ on macOS, including a real flash to a real USB stick (CLI, terminal UI and GUI, unprivileged via `authopen`); 🚧 built but not run against a real drive yet on Linux or Windows |
 | `carver-remote` | mDNS discovery, SSH (host key trust-on-first-use, password/key login), OS/CPU detection, resumable agent and image upload with stage events, `sudo` with the password on stdin, remote *prepare* and *commit* | ✅ Linux migration run end to end on a Raspberry Pi 5; Windows next |
 | `carver-migrate` | On the target: machine checks (model, boot disk, memory, free space), network capture (NetworkManager profiles, `wpa_supplicant` converted to NetworkManager), `prepare` staging under `/var/lib/carver`, `commit` (freeze the old system, write balenaOS from memory, install config, reboot) | ✅ run on a Raspberry Pi 5; not yet on x86 (UEFI refused for now) |
 | `carver-cloud` | balenaCloud API client for the on-device path: API token check, fleet and device type lookup, balenaOS download, `config.json` generation with a provisioning key | ✅ run against balenaCloud from a Raspberry Pi (release v0.1.0); also tested against a fake API |
 | `carver-cli` | Commands: `carver image inspect`, `carver drives list`, `carver hosts list/add/remove/probe`, `carver flash`, `carver remote check/migrate/commit`, `carver migrate check/prepare [--fleet]/commit` (on the target), `carver schema` | ✅ parity with the terminal UI |
-| `carver-cli` (terminal UI) | `carver` / `carver tui`: in-terminal file browser; USB drives or network hosts; flashing through an elevated helper started with `sudo` (image streamed to it) with progress; migration (SSH login, host-key confirmation, config.json from the image or a picked file, upload and staging, then a confirmed switch-over, all with a stage timeline) | ✅ replaced the Tauri desktop app on 2026-11-19; migrated a Raspberry Pi 5 from macOS the same day. Flashing a real drive not yet tried |
+| `carver-cli` (terminal UI) | `carver` / `carver tui`: in-terminal file browser; USB drives or network hosts; flashing through an elevated helper started with `sudo` (image streamed to it) with progress; migration (SSH login, host-key confirmation, config.json from the image or a picked file, upload and staging, then a confirmed switch-over, all with a stage timeline) | ✅ replaced the Tauri desktop app on 2026-11-19; migrated a Raspberry Pi 5 from macOS the same day, and has since flashed a real USB stick on macOS |
+| `carver-cli` (`gui` feature) | `carver gui [--image <file>]`: a native window replicating Etcher's look (`egui`/`eframe`, pure Rust — no Electron, no webview), additive alongside the terminal UI. All three steps are real, flashing in-process (no helper), unprivileged on macOS via `authopen` | 🚧 off by default; flashing a real USB stick confirmed on macOS. Needs administrator rights on Linux/Windows (no elevation story yet there); Done/Failed screens are still placeholders |
 
-Next up: get a first real flash through on macOS; Linux migration on x86
-(UEFI boot entry, flasher images); then Windows migration (the migrator rewrite).
+Next up: packaging and distribution (see `docs/etcher-parity.md`'s closing
+note) is most of what's left to call Etcher parity finished; separately,
+Linux migration on x86 (UEFI boot entry, flasher images), then Windows
+migration (the migrator rewrite).
 
 ## Platform support
 
-What has been checked where, as of 2026-11-19. "Built" means it compiles and
+What has been checked where, as of 2026-12-07. "Built" means it compiles and
 passes clippy; "tested" means the test suite ran there.
 
 The terminal UI replaced the Tauri desktop app on 2026-11-19. Rows that say
@@ -43,14 +49,14 @@ balenaCloud, host key added to `~/.ssh/known_hosts`).
 |---|---|---|---|
 | Image inspection, flashing to files | Tested | Tested (Debian container); agents tested in Alpine (arm64, and x86_64 emulated) | Tested under Wine 10 (x86_64, emulated): CLI tests and the agent; not yet on real Windows |
 | Drive listing (`drives list`, terminal UI step 2A) | Tested on hardware (IOKit) | Tested against real `lsblk` (VM disks) | Built; untested |
-| Flashing to drives (macOS: unprivileged, via `authopen`; Linux CLI as root, terminal UI via `sudo` helper; Windows: Administrator/UAC) | Built: `open_device` gets the device fd from `authopen`, confirmed to clear the TCC block that stopped `sudo carver flash` (see caveats); not yet run flashing a real drive with this code | Built; not yet run against a real drive | Built; untested |
+| Flashing to drives (macOS: unprivileged, via `authopen`; Linux CLI as root, terminal UI via `sudo` helper; Windows: Administrator/UAC) | Tested: a real USB stick flashed cleanly from the CLI, terminal UI and GUI via `authopen` (2026-12-07), including a flash pipelined straight from a URL download | Built; not yet run against a real drive | Built; untested |
 | Remote agent upload (`remote check`, terminal UI *Connect and check*) | Tested against an OpenSSH server in Docker (Linux arm64 target), including resume | Agent tested on Linux arm64 (Alpine) | Agent built (x86_64); untested |
 | Migration prepare (`remote migrate`, terminal UI *Prepare migration*) | Run from the GUI against a Raspberry Pi 5 (Raspberry Pi OS, Ethernet); run again from the terminal UI on 2026-11-19 | `carver migrate check/prepare` run on that Pi; also tested against a fake `/proc`, `/sys` and `/etc` | Built (cross-compiled); Windows targets are refused for now |
 | Migration from the device itself (`migrate-to-balena.sh`, `carver migrate prepare --fleet`) | n/a | Run on a Raspberry Pi through Raspberry Pi Connect from release v0.1.0 (2026-11-18, reported working); also tested against a fake balenaCloud API and a fake `/proc`, `/sys` and `/etc`. Not yet run on x86 | Not supported |
 | Switch-over (`remote commit`, terminal UI *Switch to balenaOS*) | Run from the GUI against a Raspberry Pi 5; run again from the terminal UI on 2026-11-19 (the Pi joined balenaCloud) | `carver migrate commit` run on that Pi (Raspberry Pi OS → balenaOS 2026.7.2, joined its fleet); not yet run on x86. UEFI machines are refused for now | Not supported yet |
 | Network discovery (`hosts list`, terminal UI step 2B) | Needs the Local Network permission | Built and unit-tested; not yet tried against a real LAN | Built; untested. Windows Defender Firewall asks to allow Carver on first scan |
 | SSH reachability, saved hosts | Tested | Tested | Built |
-| Terminal UI | Run: migrated a Raspberry Pi 5 (2026-11-19). Flashing a real drive not yet tried | Render tests pass (Debian container); not yet run in a real terminal | Render tests pass under Wine 10; not yet run in a real console |
+| Terminal UI | Run: migrated a Raspberry Pi 5 (2026-11-19); flashed a real USB stick (2026-12-07) | Render tests pass (Debian container); not yet run in a real terminal | Render tests pass under Wine 10; not yet run in a real console |
 
 Known platform caveats:
 - **Windows:** mDNS shares UDP 5353 with Windows' own DNS Client. If the
@@ -68,6 +74,8 @@ Known platform caveats:
   device, which clears the TCC block and prompts with a normal macOS
   authentication dialog (Touch ID or password) the first time. `carver
   flash` and the terminal UI both work without `sudo` on macOS now.
+  Confirmed end to end on 2026-12-07 with a real flash to a real USB stick
+  from the CLI, the terminal UI and the GUI.
 
 ## Layout
 
@@ -110,7 +118,7 @@ cargo build --profile release-small -p carver-cli --no-default-features
 
 Run `carver` on its own in a terminal (or `carver tui --image <file>` to start with an image selected). It follows Etcher's three steps:
 
-1. **Image:** Enter opens a file browser. Type to filter, or paste a path and press Enter. Tab shows all files.
+1. **Image:** Enter opens a file browser. Type to filter, or paste a path or `http(s)://`/`etcher://` URL and press Enter. Tab shows all files.
 2. **Target:** A) USB drives (`s` shows system drives; Space checks one or more to flash the same image to all of them at once, Enter confirms whatever is checked or just the highlighted drive if nothing is) or B) network devices: saved addresses, `a` to add one by address, and hosts found with mDNS (`h` shows hosts without SSH). `r` re-checks a host and `d` removes a saved address.
 3. **Flash** a drive, after a confirmation, or **Migrate** a network device: SSH login (user, port, then a password or key; the port starts as the device's own, e.g. 22222 for balenaOS development images), host-key check, agent upload, `config.json`, *Prepare migration*, then *Switch to balenaOS*.
 
@@ -133,6 +141,7 @@ carver remote migrate pi.local --user pi --image balena-raspberrypi4-64.img.zip 
 carver remote commit pi.local --user pi --yes          # ERASES the Pi's disk: switch it over to balenaOS, then wait for it
 carver flash raspios.img.xz --to out1.img out2.img
 carver --json flash image.img.gz --to out.img --yes   # NDJSON events on stdout
+carver flash https://example.com/raspios.img.xz --to out.img   # downloads first, then flashes (etcher:// links work too)
 carver schema                                          # JSON Schema of --json output
 ```
 

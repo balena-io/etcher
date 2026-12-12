@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipArchive};
 
 use crate::format::{COMPRESSION_EXTENSIONS, Format, is_image_name, sniff};
+use crate::growing::{DownloadState, GrowingReader};
 use crate::meta::{BlockMap, Manifest};
 use crate::partition::PartitionTable;
 use crate::peek::{BoxRead, CountingReader, peek, read_full};
@@ -64,6 +65,16 @@ enum Layer {
     },
 }
 
+/// Where [`Image::reader`] reads the outermost (possibly still-growing) file
+/// from.
+#[derive(Debug)]
+enum Root {
+    File,
+    /// Backed by a file a background download thread is still writing to
+    /// (see [`Image::open_growing`]).
+    Growing(Arc<DownloadState>),
+}
+
 /// An opened image source. Cheap to keep around: [`Image::reader`] reopens
 /// the file each time, so the same image can be read for writing and again
 /// for verification.
@@ -72,6 +83,7 @@ pub struct Image {
     path: PathBuf,
     layers: Vec<Layer>,
     metadata: SourceMetadata,
+    root: Root,
 }
 
 /// Streaming reader of the raw disk image.
@@ -151,40 +163,10 @@ impl Image {
         }
 
         // Walk the remaining layers by streaming, sniffing each decoded stream.
-        let mut stream = open_stream(&path, &layers, Arc::default())?;
-        loop {
-            let (head, rest) =
-                peek(stream, 512).map_err(|e| decode_err("decompressing image", e))?;
-            stream = rest;
-            let layer = match sniff(&head) {
-                None => break,
-                Some(Format::Gzip) => Layer::Gzip,
-                Some(Format::Bzip2) => Layer::Bzip2,
-                Some(Format::Xz) => Layer::Xz,
-                Some(Format::Zstd) => Layer::Zstd,
-                Some(Format::Zip) => {
-                    let entry = zip_stream::find_entry(stream, None)
-                        .map_err(|e| decode_err("reading zip", e))?
-                        .ok_or_else(|| invalid(NO_MATCHING_FILE_MSG))?;
-                    if extension(Path::new(&entry.name)).as_deref() == Some("dmg") {
-                        return Err(unsupported("DMG images are not supported yet"));
-                    }
-                    inner_size = entry.size;
-                    inner_name = Some(base_name(&entry.name));
-                    stream = entry.reader;
-                    layers.push(Layer::StreamZip { name: entry.name });
-                    continue;
-                }
-                Some(Format::Dmg) => unreachable!("DMG is not sniffed from a stream"),
-            };
-            stream = wrap(&layer, stream)?;
-            // The name and size of an inner zip no longer apply once something wraps it
-            // (cannot happen in practice: zip entries must be named like images).
-            layers.push(layer);
-            if layers.len() > MAX_LAYERS {
-                return Err(invalid("too many nested compression layers"));
-            }
-        }
+        let stream = open_stream(&path, &layers, Arc::default())?;
+        let (layers, mut stream, sniffed_size, sniffed_name) = sniff_layers(stream, layers)?;
+        inner_size = sniffed_size.or(inner_size);
+        inner_name = sniffed_name.or(inner_name);
 
         // Partition table from the start of the raw image.
         let mut probe = vec![0u8; PARTITION_PROBE];
@@ -255,6 +237,86 @@ impl Image {
             path,
             layers,
             metadata,
+            root: Root::File,
+        })
+    }
+
+    /// Opens an image that's still being downloaded into `path` by `state`,
+    /// instead of a plain, finished file. `total` is the download's final
+    /// size (`Content-Length`): unlike the file's current length, it never
+    /// shrinks back down as the file grows, and it's known up front, so it
+    /// stands in everywhere [`open`](Self::open) would use the file's own
+    /// length.
+    ///
+    /// Differs from [`open`](Self::open) in three ways, all because the
+    /// bytes near the true end of the file may not exist on disk yet, and
+    /// seeking to check would block this call on the download finishing,
+    /// defeating the point of pipelining:
+    /// - no DMG check, and no eager, seeking `ZipArchive` for a top-level
+    ///   zip (it needs the whole file for its central directory) — a
+    ///   top-level zip goes through the same local-header streaming scanner
+    ///   used for one nested inside other compression, which is all a
+    ///   growing file can support anyway (no seeking);
+    /// - no `.meta/` (logo, instructions, manifest, `image.bmap`) from a
+    ///   top-level zip, since reading it needs that same eager path —
+    ///   nothing reads it short of a bmap-aware streaming zip reader, not
+    ///   built yet. balenaCloud's own zip downloads don't carry one anyway
+    ///   (confirmed against the live API), so this doesn't affect the
+    ///   primary real-world case;
+    /// - no exact size from an xz index, a gzip ISIZE trailer or a zstd
+    ///   frame header, and no backup GPT read for a raw, uncompressed
+    ///   download: the size falls back to the partition table (marked
+    ///   estimated), same as `open` already does for anything it can't get
+    ///   an exact size for. A raw, uncompressed download is the one
+    ///   exception: its exact size is `total` itself, no estimate needed.
+    pub fn open_growing(
+        path: impl AsRef<Path>,
+        state: Arc<DownloadState>,
+        total: u64,
+    ) -> Result<Self> {
+        let path = path.as_ref().to_path_buf();
+
+        // No separate top-level-zip sniff here (unlike `open`): `sniff_layers`
+        // peeks the same first bytes itself and treats a top-level zip the
+        // same as a nested one, by design (see the doc comment above).
+        let mut metadata = SourceMetadata::default();
+        let stream = open_stream_growing(&path, &[], Arc::default(), state.clone())?;
+        let (layers, mut stream, inner_size, inner_name) = sniff_layers(stream, Vec::new())?;
+
+        // Partition table from the start of the raw image.
+        let mut probe = vec![0u8; PARTITION_PROBE];
+        let probe_len =
+            read_full(&mut stream, &mut probe).map_err(|e| decode_err("decompressing image", e))?;
+        probe.truncate(probe_len);
+        metadata.partition_table = PartitionTable::parse(&probe, None);
+        let table_end = metadata
+            .partition_table
+            .as_ref()
+            .and_then(PartitionTable::last_byte);
+
+        metadata.formats = layers.iter().map(layer_format).collect();
+        metadata.is_compressed = !layers.is_empty();
+        if metadata.is_compressed {
+            metadata.compressed_size = Some(total);
+        }
+
+        let (size, estimated) = if layers.is_empty() {
+            (Some(total), false)
+        } else if let Some(size) = inner_size {
+            (Some(size), false)
+        } else {
+            (table_end, true)
+        };
+        metadata.size = size;
+        metadata.is_size_estimated = estimated && size.is_some();
+
+        metadata.name = inner_name.unwrap_or_else(|| strip_compression_extensions(&path));
+
+        Ok(Self {
+            path,
+            layers,
+            metadata,
+            root: Root::Growing(state),
         })
     }
 
@@ -269,12 +331,64 @@ impl Image {
     /// Opens a fresh streaming reader of the raw disk image.
     pub fn reader(&self) -> Result<ImageReader> {
         let root_position = Arc::new(AtomicU64::new(0));
-        let inner = open_stream(&self.path, &self.layers, root_position.clone())?;
+        let inner = match &self.root {
+            Root::File => open_stream(&self.path, &self.layers, root_position.clone())?,
+            Root::Growing(state) => {
+                open_stream_growing(&self.path, &self.layers, root_position.clone(), state.clone())?
+            }
+        };
         Ok(ImageReader {
             inner,
             root_position,
         })
     }
+}
+
+/// `(layers found, the stream past them, the inner file's size and name, if
+/// a zip entry gave them)`.
+type SniffedLayers = (Vec<Layer>, BoxRead, Option<u64>, Option<String>);
+
+/// Walks layers by streaming (gz/bz2/xz/zstd/zip) starting from `stream`,
+/// appending each one found to `layers`. Shared by [`Image::open`] (after
+/// its eager, seeking top-level-zip special case, if any) and
+/// [`Image::open_growing`] (which has no such special case: everything,
+/// including a top-level zip, goes through here).
+fn sniff_layers(mut stream: BoxRead, mut layers: Vec<Layer>) -> Result<SniffedLayers> {
+    let mut inner_size = None;
+    let mut inner_name = None;
+    loop {
+        let (head, rest) = peek(stream, 512).map_err(|e| decode_err("decompressing image", e))?;
+        stream = rest;
+        let layer = match sniff(&head) {
+            None => break,
+            Some(Format::Gzip) => Layer::Gzip,
+            Some(Format::Bzip2) => Layer::Bzip2,
+            Some(Format::Xz) => Layer::Xz,
+            Some(Format::Zstd) => Layer::Zstd,
+            Some(Format::Zip) => {
+                let entry = zip_stream::find_entry(stream, None)
+                    .map_err(|e| decode_err("reading zip", e))?
+                    .ok_or_else(|| invalid(NO_MATCHING_FILE_MSG))?;
+                if extension(Path::new(&entry.name)).as_deref() == Some("dmg") {
+                    return Err(unsupported("DMG images are not supported yet"));
+                }
+                inner_size = entry.size;
+                inner_name = Some(base_name(&entry.name));
+                stream = entry.reader;
+                layers.push(Layer::StreamZip { name: entry.name });
+                continue;
+            }
+            Some(Format::Dmg) => unreachable!("DMG is not sniffed from a stream"),
+        };
+        stream = wrap(&layer, stream)?;
+        // The name and size of an inner zip no longer apply once something wraps it
+        // (cannot happen in practice: zip entries must be named like images).
+        layers.push(layer);
+        if layers.len() > MAX_LAYERS {
+            return Err(invalid("too many nested compression layers"));
+        }
+    }
+    Ok((layers, stream, inner_size, inner_name))
 }
 
 /// Opens `path` and applies `layers` in order.
@@ -306,6 +420,34 @@ fn open_stream(path: &Path, layers: &[Layer], counter: Arc<AtomicU64>) -> Result
                     .map_err(|e| decode_err("reading zip", e))?
                     .ok_or_else(|| invalid(NO_MATCHING_FILE_MSG))?
                     .reader
+            }
+            other => wrap(other, stream)?,
+        };
+    }
+    Ok(stream)
+}
+
+/// Like [`open_stream`], but reads the outermost file through a
+/// [`GrowingReader`] tailing `state` instead of a plain, finished `File`.
+/// `layers` can never start with a [`Layer::ZipEntry`] here: `open_growing`
+/// never produces one (see its doc comment), since that layer needs seeking
+/// a growing file can't support.
+fn open_stream_growing(
+    path: &Path,
+    layers: &[Layer],
+    counter: Arc<AtomicU64>,
+    state: Arc<DownloadState>,
+) -> Result<BoxRead> {
+    let reader = GrowingReader::open(path, state)?;
+    let mut stream: BoxRead = Box::new(CountingReader::new(reader, counter));
+    for layer in layers {
+        stream = match layer {
+            Layer::StreamZip { name } => zip_stream::find_entry(stream, Some(name))
+                .map_err(|e| decode_err("reading zip", e))?
+                .ok_or_else(|| invalid(NO_MATCHING_FILE_MSG))?
+                .reader,
+            Layer::ZipEntry { .. } => {
+                unreachable!("open_growing never produces a ZipEntry layer")
             }
             other => wrap(other, stream)?,
         };

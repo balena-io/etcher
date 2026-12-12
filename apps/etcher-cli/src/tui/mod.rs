@@ -38,6 +38,13 @@ pub enum Msg {
         path: PathBuf,
         result: Result<SourceMetadata>,
     },
+    /// A `http(s)://`/`etcher://` image download finished (or failed);
+    /// `generation` matches it to the pick that started it, so a stale
+    /// download can't clobber a newer pick.
+    ImageDownloaded {
+        generation: u64,
+        result: Box<Result<(tempfile::TempDir, PathBuf, SourceMetadata)>>,
+    },
     BalenaRead {
         path: PathBuf,
         result: Result<Option<BalenaBoot>>,

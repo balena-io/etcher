@@ -1,6 +1,6 @@
 //! Human-readable output: metadata summaries and a progress bar on stderr.
 
-use etcher_core::{Event, EventSink, FlashPhase};
+use etcher_core::{Event, EventSink, FlashPhase, LogLevel, StageState};
 use etcher_drives::AssessedDrive;
 use etcher_flash::FlashOutcome;
 use etcher_image::{BalenaImage, PartitionType, Provisioning, SourceMetadata};
@@ -18,7 +18,7 @@ pub fn print_balena(b: &BalenaImage) {
         if b.is_flasher { " (flasher)" } else { "" }
     );
     match &b.config {
-        None => println!("config.json: none"),
+        None => println!("config.json: none (supply one to migrate)"),
         Some(c) => {
             let fleet = match (c.fleet_name.as_deref(), c.fleet_id) {
                 (Some(name), _) => format!("fleet {name}"),
@@ -162,6 +162,80 @@ impl EventSink for ProgressSink {
             }
             Event::Log { message, .. } => self.bar.println(message),
             _ => {}
+        }
+    }
+}
+/// Human output: one line per stage, a progress bar while uploading. Used by
+/// `run_flash`'s URL-download path.
+pub(crate) struct StagePrinter {
+    bar: ProgressBar,
+    last: std::sync::Mutex<Option<(String, StageState)>>,
+}
+
+impl StagePrinter {
+    pub(crate) fn new() -> Self {
+        let bar = ProgressBar::hidden();
+        bar.set_style(
+            ProgressStyle::with_template(
+                "  {bar:30} {bytes}/{total_bytes} {bytes_per_sec} eta {eta}",
+            )
+            .expect("valid template")
+            .progress_chars("=> "),
+        );
+        Self {
+            bar,
+            last: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl EventSink for StagePrinter {
+    fn emit(&self, event: Event) {
+        let stage = match event {
+            Event::StageChanged(stage) => stage,
+            Event::Log {
+                level: LogLevel::Warn | LogLevel::Error,
+                message,
+            } => {
+                self.bar.suspend(|| eprintln!("⚠ {message}"));
+                return;
+            }
+            _ => return,
+        };
+        if let (Some(done), Some(total)) = (stage.bytes_done, stage.bytes_total) {
+            if self.bar.is_hidden() {
+                self.bar
+                    .set_draw_target(indicatif::ProgressDrawTarget::stderr());
+            }
+            self.bar.set_length(total);
+            self.bar.set_position(done);
+            return;
+        }
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_ref() == Some(&(stage.title.clone(), stage.state)) {
+            return;
+        }
+        *last = Some((stage.title.clone(), stage.state));
+        let mark = match stage.state {
+            StageState::Active => "…",
+            StageState::Done => "✔",
+            StageState::Failed => "✘",
+            StageState::Stalled => "⚠",
+            StageState::ExpectedDisconnect => "⇢",
+            _ => "·",
+        };
+        if self.bar.is_hidden() {
+            eprintln!("{mark} {}", stage.title);
+            return;
+        }
+        if matches!(stage.state, StageState::Done | StageState::Failed) {
+            // The upload is over: put the bar away so later lines print plainly.
+            self.bar.finish_and_clear();
+            self.bar
+                .set_draw_target(indicatif::ProgressDrawTarget::hidden());
+            eprintln!("{mark} {}", stage.title);
+        } else {
+            self.bar.println(format!("{mark} {}", stage.title));
         }
     }
 }

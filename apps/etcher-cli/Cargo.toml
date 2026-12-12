@@ -14,6 +14,9 @@ path = "src/main.rs"
 default = ["tui"]
 # The interactive terminal UI (bare `etcher`).
 tui = ["dep:ratatui", "dep:windows-sys"]
+# `etcher gui`: a native egui window replicating Etcher's look (design only;
+# none of Etcher's own code). Shares the TUI's helper/elevation/IPC plumbing.
+gui = ["dep:eframe", "dep:egui", "dep:rfd"]
 
 [dependencies]
 etcher-core.workspace = true
@@ -21,16 +24,19 @@ etcher-drives.workspace = true
 etcher-flash.workspace = true
 etcher-image.workspace = true
 clap.workspace = true
+eframe = { version = "0.37", optional = true }
+egui = { version = "0.37", optional = true }
 indicatif.workspace = true
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"], optional = true }
+rfd = { version = "0.18", optional = true }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]

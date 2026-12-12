@@ -4,6 +4,9 @@
 //! and exit codes are stable (see [`Exit`]). Run without a command in a
 //! terminal, it opens the interactive terminal UI ([`tui`]).
 
+mod fmt;
+#[cfg(feature = "gui")]
+mod gui;
 mod helper;
 mod human;
 #[cfg(feature = "tui")]
@@ -13,16 +16,21 @@ mod write;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use etcher_core::{CancelToken, EtcherError, ErrorCode, Event, EventSink, NdjsonSink};
 use etcher_drives::{AssessedDrive, ImageRequirements};
 use etcher_flash::{FileTarget, FlashOptions, Target};
-use etcher_image::{BalenaImage, Image, SourceMetadata};
+use etcher_image::{BalenaImage, Image, SourceInput, SourceMetadata};
 use clap::{ArgAction, CommandFactory, Parser, Subcommand};
 use write::OpenDrives;
 
 #[derive(Parser)]
-#[command(name = "etcher", version, about = "Flash and clone disk images")]
+#[command(
+    name = "etcher",
+    version,
+    about = "Flash images and migrate devices to balenaOS"
+)]
 struct Cli {
     /// Machine-readable output: NDJSON events on stdout, logs on stderr.
     #[arg(long, global = true)]
@@ -56,6 +64,13 @@ enum Command {
     /// Open the interactive terminal UI (what `etcher` alone does in a terminal).
     #[cfg(feature = "tui")]
     Tui {
+        /// Start with this image selected.
+        #[arg(long)]
+        image: Option<PathBuf>,
+    },
+    /// Open the native GUI window, replicating Etcher's look.
+    #[cfg(feature = "gui")]
+    Gui {
         /// Start with this image selected.
         #[arg(long)]
         image: Option<PathBuf>,
@@ -177,6 +192,8 @@ fn main() -> ExitCode {
         Command::Schema => schema(),
         #[cfg(feature = "tui")]
         Command::Tui { image } => tui::run(image.clone(), cli.json),
+        #[cfg(feature = "gui")]
+        Command::Gui { image } => gui::run(image.clone()),
         Command::Helper {
             connect,
             token_file,
@@ -263,8 +280,81 @@ struct InspectOutput<'a> {
     balena: Option<BalenaImage>,
 }
 
+/// Drops every event after the first `Done`/`Failed`. Needed only for a
+/// pipelined URL flash: a zip's entry data can end (so the flash finishes
+/// and emits `Done`) well before the rest of the file — its central
+/// directory and end-of-central-directory record — has actually finished
+/// downloading, so the download thread can still be emitting its own
+/// `StageChanged` after that point. The CLI contract promises `Done`/
+/// `Failed` is the last event on `--json`'s stdout; without this gate, a
+/// late one from the still-running download thread could land after it.
+struct TerminalGate<S> {
+    inner: S,
+    done: std::sync::atomic::AtomicBool,
+}
+
+impl<S: EventSink> TerminalGate<S> {
+    fn new(inner: S) -> Self {
+        Self {
+            inner,
+            done: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl<S: EventSink> EventSink for TerminalGate<S> {
+    fn emit(&self, event: Event) {
+        use std::sync::atomic::Ordering;
+        if self.done.load(Ordering::Acquire) {
+            return;
+        }
+        let terminal = matches!(event, Event::Done { .. } | Event::Failed { .. });
+        self.inner.emit(event);
+        if terminal {
+            self.done.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// Downloads `source` first if it names a URL (plain `http(s)://`, or
+/// Etcher's `etcher://` deep-link scheme); otherwise returns it unchanged.
+/// The returned `TempDir`, if any, must outlive every use of the path (it
+/// deletes the file on drop) — including `etcher_flash::flash`, which
+/// reopens it.
+///
+/// `stdout_progress`: `flash --json`'s stdout is already an NDJSON event
+/// stream, so the download's `StageChanged` events belong there too. But
+/// `inspect`/`drives list --json` print one plain JSON object, not an event
+/// stream (tested, and depended on): their download progress goes to
+/// stderr instead, so stdout still holds exactly that one object.
+fn resolve_cli_source(
+    source: &Path,
+    json: bool,
+    stdout_progress: bool,
+) -> Result<(PathBuf, Option<tempfile::TempDir>), EtcherError> {
+    match etcher_image::resolve_source(&source.to_string_lossy())? {
+        SourceInput::Path(path) => Ok((path, None)),
+        SourceInput::Url(url) => {
+            let cancel = CancelToken::new();
+            let (dir, path) = match (json, stdout_progress) {
+                (true, true) => {
+                    etcher_image::fetch_to_temp(&url, &NdjsonSink::new(std::io::stdout()), &cancel)?
+                }
+                (true, false) => {
+                    etcher_image::fetch_to_temp(&url, &NdjsonSink::new(std::io::stderr()), &cancel)?
+                }
+                (false, _) => {
+                    etcher_image::fetch_to_temp(&url, &human::StagePrinter::new(), &cancel)?
+                }
+            };
+            Ok((path, Some(dir)))
+        }
+    }
+}
+
 fn inspect(source: &Path, json: bool) -> Result<Exit, EtcherError> {
-    let image = Image::open(source)?;
+    let (source, _temp) = resolve_cli_source(source, json, false)?;
+    let image = Image::open(&source)?;
     let meta = image.metadata();
     let balena = image.balena()?.map(|b| b.image);
     if json {
@@ -288,8 +378,9 @@ fn inspect(source: &Path, json: bool) -> Result<Exit, EtcherError> {
 fn list_drives(image: Option<&Path>, all: bool, json: bool) -> Result<Exit, EtcherError> {
     let requirements = match image {
         Some(path) => {
-            let opened = Image::open(path)?;
-            Some(ImageRequirements::new(path, opened.metadata()))
+            let (path, _temp) = resolve_cli_source(path, json, false)?;
+            let opened = Image::open(&path)?;
+            Some(ImageRequirements::new(&path, opened.metadata()))
         }
         None => None,
     };
@@ -313,7 +404,44 @@ fn list_drives(image: Option<&Path>, all: bool, json: bool) -> Result<Exit, Etch
 fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
     let (devices, files): (Vec<&PathBuf>, Vec<&PathBuf>) =
         args.to.iter().partition(|p| is_device_path(p));
-    check_files(&args.source, &files, args.yes)?;
+    let cancel = CancelToken::new();
+
+    // `--json`'s download and flash events share one sink once the source
+    // is a URL: a pipelined download runs on its own thread, concurrently
+    // with the flash reading from it, and a single `NdjsonSink` serializes
+    // each line under one lock, so the two can never interleave (see
+    // `etcher_image::fetch_streaming`'s doc comment). Human output doesn't
+    // need this: the download's own `StagePrinter` and the flash's own
+    // `ProgressSink` only draw cosmetic progress bars, same as before
+    // pipelining.
+    let json_events: Option<Arc<dyn EventSink>> = json.then(|| {
+        Arc::new(TerminalGate::new(NdjsonSink::new(std::io::stdout()))) as Arc<dyn EventSink>
+    });
+
+    // `_opened` (named so rustc doesn't warn it's unread) stays bound for
+    // the rest of this function: a `StreamingDownload` cancels itself and
+    // joins its thread on drop, so it must outlive the flash it feeds, not
+    // just the match below.
+    enum Opened {
+        Local,
+        // Held only for its `Drop`, never read.
+        Streaming(#[allow(dead_code)] etcher_image::StreamingDownload),
+    }
+    let (image, _opened) = match etcher_image::resolve_source(&args.source.to_string_lossy())? {
+        SourceInput::Path(path) => (Image::open(&path)?, Opened::Local),
+        SourceInput::Url(url) => {
+            let events = match &json_events {
+                Some(sink) => sink.clone(),
+                None => Arc::new(human::StagePrinter::new()),
+            };
+            let download = etcher_image::fetch_streaming(&url, events, &cancel)?;
+            let image =
+                Image::open_growing(&download.path, download.state.clone(), download.total)?;
+            (image, Opened::Streaming(download))
+        }
+    };
+
+    check_files(image.path(), &files, args.yes)?;
     if !devices.is_empty() && !args.yes {
         let list: Vec<String> = devices.iter().map(|d| d.display().to_string()).collect();
         return Err(EtcherError::new(
@@ -324,7 +452,6 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
             ),
         ));
     }
-    let image = Image::open(&args.source)?;
 
     let mut targets: Vec<Box<dyn Target>> = Vec::new();
     for path in &files {
@@ -347,15 +474,8 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
         verify: !args.no_verify,
         ..FlashOptions::default()
     };
-    let cancel = CancelToken::new();
-    let result = if json {
-        etcher_flash::flash(
-            &image,
-            targets,
-            &options,
-            &NdjsonSink::new(std::io::stdout()),
-            &cancel,
-        )
+    let result = if let Some(events) = &json_events {
+        etcher_flash::flash(&image, targets, &options, events.as_ref(), &cancel)
     } else {
         let sink = human::ProgressSink::new(image.metadata().name.clone());
         let result = etcher_flash::flash(&image, targets, &options, &sink, &cancel);

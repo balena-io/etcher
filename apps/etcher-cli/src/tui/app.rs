@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use etcher_core::Result;
 use etcher_drives::{ImageRequirements, Severity, Status};
 use etcher_image::{BalenaBoot, Image, SOURCE_EXTENSIONS, SourceMetadata};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -73,8 +74,16 @@ pub struct App {
     step: Step,
     panel: Panel,
     image: Option<Selected>,
+    /// Keeps a downloaded image's temp file alive for as long as `image`
+    /// points at it; `None` for a plain local file. Dropping this (a new
+    /// pick, or quitting) deletes the file.
+    image_temp: Option<tempfile::TempDir>,
     /// The image being opened.
     reading: Option<PathBuf>,
+    /// A URL download in flight: `(generation, url)`. The generation lets a
+    /// newer pick's result win even if an older download finishes later.
+    downloading: Option<(u64, String)>,
+    download_generation: u64,
     image_error: Option<String>,
     balena: BalenaState,
     browser: Option<Browser>,
@@ -98,7 +107,10 @@ impl App {
             step: Step::Image,
             panel: Panel::Content,
             image: None,
+            image_temp: None,
             reading: None,
+            downloading: None,
+            download_generation: 0,
             image_error: None,
             balena: BalenaState::NoImage,
             browser: None,
@@ -110,6 +122,34 @@ impl App {
         }
     }
 
+    /// Shared tail of handling an opened image, whether it came from a
+    /// local pick or a finished download.
+    fn apply_image_result(&mut self, path: PathBuf, result: Result<SourceMetadata>) {
+        match result {
+            Ok(metadata) => {
+                self.targets
+                    .set_image(Some(ImageRequirements::new(&path, &metadata)));
+                self.image = Some(Selected {
+                    path: path.clone(),
+                    metadata,
+                });
+                self.balena = BalenaState::Reading;
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    let result = Image::open(&path).and_then(|i| i.balena());
+                    let _ = tx.send(Msg::BalenaRead { path, result });
+                });
+            }
+            Err(e) => {
+                self.image = None;
+                self.image_error = Some(e.message);
+                self.balena = BalenaState::NoImage;
+                self.targets.set_image(None);
+            }
+        }
+        self.reconcile_target();
+    }
+
     fn busy(&self) -> bool {
         self.flash.busy()
     }
@@ -117,12 +157,38 @@ impl App {
     /// Opens an image in the background; opening may decompress its start.
     pub fn open_image(&mut self, path: PathBuf) {
         self.image_dir = path.parent().map(PathBuf::from);
+        self.image_temp = None; // switching away from any previous download
         self.reading = Some(path.clone());
         self.image_error = None;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = Image::open(&path).map(|image| image.metadata().clone());
             let _ = tx.send(Msg::ImageOpened { path, result });
+        });
+    }
+
+    /// Downloads a `http(s)://` URL (or an `etcher://` link already
+    /// unwrapped to one) to a temp file in the background, then opens it
+    /// exactly like a local pick. Flashing later re-reads this same temp
+    /// file, same as it would a local one; see `image_temp`'s doc for when
+    /// it's cleaned up.
+    pub fn open_image_url(&mut self, url: String) {
+        self.image_error = None;
+        self.download_generation += 1;
+        let generation = self.download_generation;
+        self.downloading = Some((generation, url.clone()));
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let cancel = etcher_core::CancelToken::new();
+            let result = etcher_image::fetch_to_temp(&url, &etcher_core::NullSink, &cancel)
+                .and_then(|(dir, path)| {
+                    let metadata = Image::open(&path)?.metadata().clone();
+                    Ok((dir, path, metadata))
+                });
+            let _ = tx.send(Msg::ImageDownloaded {
+                generation,
+                result: Box::new(result),
+            });
         });
     }
 
@@ -137,29 +203,23 @@ impl App {
                     return; // A newer pick is being read.
                 }
                 self.reading = None;
-                match result {
-                    Ok(metadata) => {
-                        self.targets
-                            .set_image(Some(ImageRequirements::new(&path, &metadata)));
-                        self.image = Some(Selected {
-                            path: path.clone(),
-                            metadata,
-                        });
-                        self.balena = BalenaState::Reading;
-                        let tx = self.tx.clone();
-                        std::thread::spawn(move || {
-                            let result = Image::open(&path).and_then(|i| i.balena());
-                            let _ = tx.send(Msg::BalenaRead { path, result });
-                        });
+                self.apply_image_result(path, result);
+            }
+            Msg::ImageDownloaded { generation, result } => {
+                if self.downloading.as_ref().map(|(g, _)| *g) != Some(generation) {
+                    return; // A newer pick is being read.
+                }
+                self.downloading = None;
+                match *result {
+                    Ok((dir, path, metadata)) => {
+                        self.image_temp = Some(dir);
+                        self.apply_image_result(path, Ok(metadata));
                     }
                     Err(e) => {
-                        self.image = None;
-                        self.image_error = Some(e.message);
-                        self.balena = BalenaState::NoImage;
-                        self.targets.set_image(None);
+                        self.image_temp = None;
+                        self.apply_image_result(PathBuf::new(), Err(e));
                     }
                 }
-                self.reconcile_target();
             }
             Msg::BalenaRead { path, result } => {
                 if self.image.as_ref().map(|s| &s.path) != Some(&path) {
@@ -277,6 +337,11 @@ impl App {
                     self.browser = None;
                     self.open_image(path);
                 }
+                // Only ever returned for the image browser (`allow_url`).
+                browse::Outcome::PickedUrl(url) => {
+                    self.browser = None;
+                    self.open_image_url(url);
+                }
             }
             return;
         }
@@ -332,7 +397,7 @@ impl App {
             .clone()
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_default();
-        self.browser = Some(Browser::new("Select image", dir, Some(SOURCE_EXTENSIONS)));
+        self.browser = Some(Browser::new("Select image", dir, Some(SOURCE_EXTENSIONS), true));
         true
     }
 
@@ -567,10 +632,11 @@ impl App {
 
     fn step_summary(&self, step: Step) -> String {
         match step {
-            Step::Image => match (&self.reading, &self.image) {
-                (Some(_), _) => "Reading…".into(),
-                (None, Some(s)) => s.metadata.name.clone(),
-                (None, None) => "Not selected".into(),
+            Step::Image => match (&self.reading, &self.downloading, &self.image) {
+                (Some(_), _, _) => "Reading…".into(),
+                (None, Some(_), _) => "Downloading…".into(),
+                (None, None, Some(s)) => s.metadata.name.clone(),
+                (None, None, None) => "Not selected".into(),
             },
             Step::Target => match &self.target {
                 Some(Target::Drives(devices)) => match devices.as_slice() {
@@ -626,6 +692,10 @@ impl App {
     fn render_image(&self, doc: &mut Doc) {
         if let Some(path) = &self.reading {
             doc.text(&format!("Reading {}…", path.display()), theme::MUTED);
+            doc.blank();
+        }
+        if let Some((_, url)) = &self.downloading {
+            doc.text(&format!("Downloading {url}…"), theme::MUTED);
             doc.blank();
         }
         if let Some(e) = &self.image_error {

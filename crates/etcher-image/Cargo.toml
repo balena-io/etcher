@@ -15,10 +15,14 @@ quick-xml.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 zip.workspace = true
 zstd.workspace = true
 fatfs = { version = "0.3", default-features = false, features = ["std", "alloc"] }
+# rustls with bundled webpki roots: the static agent cannot rely on the
+# target's CA store. No gzip: images are downloaded as they are. Same
+# setup as etcher-cloud's agent.
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 serde_json.workspace = true
-tempfile.workspace = true
