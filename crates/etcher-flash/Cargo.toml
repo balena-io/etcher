@@ -1,0 +1,17 @@
+[package]
+name = "etcher-flash"
+description = "Etcher write pipeline: fan-out to multiple destinations, retries and verification"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+etcher-core.workspace = true
+etcher-image.workspace = true
+crossbeam-channel.workspace = true
+tracing.workspace = true
+xxhash-rust.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,24 @@
+[package]
+name = "etcher-image"
+description = "Image sources and formats for Etcher: raw, gzip, bzip2, xz, zstd, zip, partition tables and .meta manifests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+etcher-core.workspace = true
+bzip2.workspace = true
+flate2.workspace = true
+liblzma.workspace = true
+quick-xml.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+zstd.workspace = true
+fatfs = { version = "0.3", default-features = false, features = ["std", "alloc"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

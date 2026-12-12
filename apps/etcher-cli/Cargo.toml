@@ -1,0 +1,47 @@
+[package]
+name = "etcher-cli"
+description = "Etcher command line: flash and clone disk images"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "etcher"
+path = "src/main.rs"
+
+[features]
+default = ["tui"]
+# The interactive terminal UI (bare `etcher`).
+tui = ["dep:ratatui", "dep:windows-sys"]
+
+[dependencies]
+etcher-core.workspace = true
+etcher-drives.workspace = true
+etcher-flash.workspace = true
+etcher-image.workspace = true
+clap.workspace = true
+indicatif.workspace = true
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"], optional = true }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The administrator (UAC) prompt for the TUI's flash helper.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

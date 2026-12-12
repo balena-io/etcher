@@ -1,0 +1,462 @@
+//! `etcher`: the command-line front end. Designed to be driven by people and
+//! by agents alike: `--json` switches every command to machine-readable
+//! output (NDJSON events on stdout, logs on stderr), nothing ever prompts,
+//! and exit codes are stable (see [`Exit`]). Run without a command in a
+//! terminal, it opens the interactive terminal UI ([`tui`]).
+
+mod helper;
+mod human;
+#[cfg(feature = "tui")]
+mod tui;
+mod write;
+
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use etcher_core::{CancelToken, EtcherError, ErrorCode, Event, EventSink, NdjsonSink};
+use etcher_drives::{AssessedDrive, ImageRequirements};
+use etcher_flash::{FileTarget, FlashOptions, Target};
+use etcher_image::{BalenaImage, Image, SourceMetadata};
+use clap::{ArgAction, CommandFactory, Parser, Subcommand};
+use write::OpenDrives;
+
+#[derive(Parser)]
+#[command(name = "etcher", version, about = "Flash and clone disk images")]
+struct Cli {
+    /// Machine-readable output: NDJSON events on stdout, logs on stderr.
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// More logging on stderr (-v, -vv).
+    #[arg(short, long, action = ArgAction::Count, global = true)]
+    verbose: u8,
+
+    /// Without a command, `etcher` opens the terminal UI (in a terminal only).
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Inspect disk images.
+    Image {
+        #[command(subcommand)]
+        command: ImageCommand,
+    },
+    /// List drives and whether they can be written to.
+    Drives {
+        #[command(subcommand)]
+        command: DrivesCommand,
+    },
+    /// Write an image to one or more destinations.
+    Flash(FlashArgs),
+    /// Print the JSON Schemas of `--json` output.
+    Schema,
+    /// Open the interactive terminal UI (what `etcher` alone does in a terminal).
+    #[cfg(feature = "tui")]
+    Tui {
+        /// Start with this image selected.
+        #[arg(long)]
+        image: Option<PathBuf>,
+    },
+    /// Elevated helper started by the terminal UI (internal).
+    #[command(hide = true)]
+    Helper {
+        /// Terminal UI address to connect back to (loopback only).
+        #[arg(long)]
+        connect: String,
+        /// File holding the token that proves the terminal UI started us.
+        #[arg(long)]
+        token_file: PathBuf,
+        /// Append logs here: the terminal UI cannot see the helper's output.
+        #[arg(long)]
+        log_file: Option<PathBuf>,
+        /// Fork into the background at once, so the `sudo` that started us
+        /// returns as soon as the password is accepted (Unix).
+        #[arg(long)]
+        detach: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ImageCommand {
+    /// Show format, size, partitions and metadata of an image.
+    Inspect {
+        /// Image file (raw, .gz, .bz2, .xz, .zst, .zip, or nested).
+        source: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum DrivesCommand {
+    /// List drives. System drives are hidden unless `--all` is given.
+    List {
+        /// Check each drive against this image (size, source drive).
+        #[arg(long)]
+        image: Option<PathBuf>,
+
+        /// Include system drives.
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct FlashArgs {
+    /// Image file to write.
+    source: PathBuf,
+
+    /// Destination(s): drives (`/dev/disk4`, `/dev/sdb`, `\\\\.\\PhysicalDrive1`,
+    /// see `etcher drives list`) or image files. Several are written in parallel.
+    #[arg(long = "to", required = true, num_args = 1..)]
+    to: Vec<PathBuf>,
+
+    /// Skip reading the destinations back to verify them.
+    #[arg(long)]
+    no_verify: bool,
+
+    /// Confirm erasing drives and overwriting existing files.
+    #[arg(short = 'y', long)]
+    yes: bool,
+
+    /// Allow writing to drives that look like system drives.
+    #[arg(long)]
+    allow_system_drive: bool,
+}
+
+/// Process exit codes. Part of the CLI contract for agents: do not renumber.
+#[derive(Clone, Copy, Debug)]
+#[repr(u8)]
+pub(crate) enum Exit {
+    Success = 0,
+    Failure = 1,
+    // 2 is used by clap for usage errors.
+    Precondition = 3,
+    PartialFailure = 4,
+    Validation = 5,
+    Cancelled = 130,
+}
+
+impl From<ErrorCode> for Exit {
+    fn from(code: ErrorCode) -> Self {
+        match code {
+            ErrorCode::Precondition
+            | ErrorCode::InvalidDestination
+            | ErrorCode::UnknownHostKey
+            | ErrorCode::HostKeyChanged
+            | ErrorCode::AuthFailed => Exit::Precondition,
+            ErrorCode::Validation => Exit::Validation,
+            ErrorCode::Cancelled => Exit::Cancelled,
+            _ => Exit::Failure,
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let Some(command) = &cli.command else {
+        return no_command(&cli);
+    };
+    let log_file = match command {
+        Command::Helper { log_file, .. } => log_file.clone(),
+        #[cfg(feature = "tui")]
+        Command::Tui { .. } => Some(tui::log_path()),
+        _ => None,
+    };
+    init_logging(cli.verbose, log_file.as_deref());
+
+    let result = match command {
+        Command::Image {
+            command: ImageCommand::Inspect { source },
+        } => inspect(source, cli.json),
+        Command::Drives {
+            command: DrivesCommand::List { image, all },
+        } => list_drives(image.as_deref(), *all, cli.json),
+        Command::Flash(args) => run_flash(args, cli.json),
+        Command::Schema => schema(),
+        #[cfg(feature = "tui")]
+        Command::Tui { image } => tui::run(image.clone(), cli.json),
+        Command::Helper {
+            connect,
+            token_file,
+            detach,
+            ..
+        } => helper::run(connect, token_file, *detach),
+    };
+    finish(&cli, result)
+}
+
+/// Bare `etcher`: the terminal UI when a person is at a terminal; otherwise
+/// a usage error (exit 2), so scripts and agents never land in a UI.
+#[cfg_attr(not(feature = "tui"), allow(unused_variables))]
+fn no_command(cli: &Cli) -> ExitCode {
+    #[cfg(feature = "tui")]
+    if !cli.json && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        init_logging(cli.verbose, Some(&tui::log_path()));
+        return finish(cli, tui::run(None, false));
+    }
+    Cli::command()
+        .error(
+            clap::error::ErrorKind::MissingSubcommand,
+            "a command is required (the terminal UI opens only in a terminal)",
+        )
+        .exit()
+}
+
+fn finish(cli: &Cli, result: Result<Exit, EtcherError>) -> ExitCode {
+    let exit = match result {
+        Ok(exit) => exit,
+        Err(error) => {
+            if cli.json {
+                NdjsonSink::new(std::io::stdout()).emit(Event::Failed {
+                    error: error.clone(),
+                });
+            } else {
+                eprintln!("error: {}", error.message);
+                eprintln!("{}", error.code.user_message());
+            }
+            error.code.into()
+        }
+    };
+    ExitCode::from(exit as u8)
+}
+
+fn init_logging(verbose: u8, log_file: Option<&Path>) {
+    // fatfs warns about FAT layouts that mkfs.vfat (and so balenaOS) uses
+    // routinely; only its errors matter here.
+    let default = match verbose {
+        0 => "warn,fatfs=error",
+        1 => "info,fatfs=error",
+        _ => "debug",
+    };
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default));
+    let file = log_file.and_then(|path| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .ok()
+    });
+    match file {
+        Some(file) => tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::sync::Mutex::new(file))
+            .with_ansi(false)
+            .init(),
+        None => tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .with_ansi(std::io::stderr().is_terminal())
+            .init(),
+    }
+}
+
+/// `etcher image inspect --json` output: the image's metadata, plus what
+/// its boot partition says if it is a balenaOS image.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct InspectOutput<'a> {
+    #[serde(flatten)]
+    metadata: &'a SourceMetadata,
+    balena: Option<BalenaImage>,
+}
+
+fn inspect(source: &Path, json: bool) -> Result<Exit, EtcherError> {
+    let image = Image::open(source)?;
+    let meta = image.metadata();
+    let balena = image.balena()?.map(|b| b.image);
+    if json {
+        let out = InspectOutput {
+            metadata: meta,
+            balena,
+        };
+        println!(
+            "{}",
+            serde_json::to_string(&out).expect("metadata serialises")
+        );
+    } else {
+        human::print_metadata(meta);
+        if let Some(b) = &balena {
+            human::print_balena(b);
+        }
+    }
+    Ok(Exit::Success)
+}
+
+fn list_drives(image: Option<&Path>, all: bool, json: bool) -> Result<Exit, EtcherError> {
+    let requirements = match image {
+        Some(path) => {
+            let opened = Image::open(path)?;
+            Some(ImageRequirements::new(path, opened.metadata()))
+        }
+        None => None,
+    };
+    let mut drives: Vec<AssessedDrive> =
+        etcher_drives::assess(etcher_drives::list()?, requirements.as_ref());
+    let total = drives.len();
+    if !all {
+        drives.retain(|d| !d.drive.is_system);
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&drives).expect("drives serialise")
+        );
+    } else {
+        human::print_drives(&drives, total - drives.len());
+    }
+    Ok(Exit::Success)
+}
+
+fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
+    let (devices, files): (Vec<&PathBuf>, Vec<&PathBuf>) =
+        args.to.iter().partition(|p| is_device_path(p));
+    check_files(&args.source, &files, args.yes)?;
+    if !devices.is_empty() && !args.yes {
+        let list: Vec<String> = devices.iter().map(|d| d.display().to_string()).collect();
+        return Err(EtcherError::new(
+            ErrorCode::Precondition,
+            format!(
+                "this erases everything on {}; pass --yes to confirm",
+                list.join(", ")
+            ),
+        ));
+    }
+    let image = Image::open(&args.source)?;
+
+    let mut targets: Vec<Box<dyn Target>> = Vec::new();
+    for path in &files {
+        let target = FileTarget::create(path)
+            .map_err(|e| EtcherError::io(format!("opening {}", path.display()), e))?;
+        targets.push(Box::new(target));
+    }
+    let drives = if devices.is_empty() {
+        None
+    } else {
+        let names: Vec<String> = devices.iter().map(|d| d.display().to_string()).collect();
+        let requirements = ImageRequirements::new(image.path(), image.metadata());
+        let (drives, drive_targets) =
+            OpenDrives::open(&requirements, &names, args.allow_system_drive)?;
+        targets.extend(drive_targets);
+        Some(drives)
+    };
+
+    let options = FlashOptions {
+        verify: !args.no_verify,
+        ..FlashOptions::default()
+    };
+    let cancel = CancelToken::new();
+    let result = if json {
+        etcher_flash::flash(
+            &image,
+            targets,
+            &options,
+            &NdjsonSink::new(std::io::stdout()),
+            &cancel,
+        )
+    } else {
+        let sink = human::ProgressSink::new(image.metadata().name.clone());
+        let result = etcher_flash::flash(&image, targets, &options, &sink, &cancel);
+        if let Ok(outcome) = &result {
+            sink.finish(outcome);
+        }
+        result
+    };
+    if let Some(drives) = drives {
+        drives.finish();
+    }
+    let outcome = result?;
+    Ok(if outcome.failed.is_empty() {
+        Exit::Success
+    } else {
+        Exit::PartialFailure
+    })
+}
+
+/// File destinations: require `--yes` to overwrite, and refuse to overwrite
+/// the source or list the same file twice.
+fn check_files(source: &Path, files: &[&PathBuf], yes: bool) -> Result<(), EtcherError> {
+    let invalid = |msg: String| Err(EtcherError::new(ErrorCode::InvalidDestination, msg));
+    let source = std::fs::canonicalize(source)
+        .map_err(|e| EtcherError::io(format!("opening {}", source.display()), e))?;
+    let mut seen = std::collections::HashSet::new();
+    for path in files {
+        let meta = match std::fs::metadata(path) {
+            Ok(meta) => Some(meta),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            // Anything else (e.g. access denied) could be a device or a file we
+            // must not clobber, so refuse rather than guess.
+            Err(e) => return Err(EtcherError::io(format!("checking {}", path.display()), e)),
+        };
+        let resolved = resolve(path);
+        if !seen.insert(resolved.clone()) {
+            return invalid(format!("{} is listed more than once", path.display()));
+        }
+        if resolved == source {
+            return invalid(format!("{} is the source image", path.display()));
+        }
+        let Some(meta) = meta else {
+            continue; // New file.
+        };
+        if !meta.is_file() {
+            return invalid(format!(
+                "{} is not a regular file or a drive Etcher recognises",
+                path.display()
+            ));
+        }
+        if !yes {
+            return Err(EtcherError::new(
+                ErrorCode::Precondition,
+                format!(
+                    "{} already exists; pass --yes to overwrite it",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Raw device paths: `/dev/...` on Unix, `\\.\...` (e.g. `\\.\PhysicalDrive1`)
+/// and `\\?\GLOBALROOT\...` on Windows.
+fn is_device_path(path: &Path) -> bool {
+    let s = path.to_string_lossy().replace('/', "\\");
+    let lower = s.to_ascii_lowercase();
+    lower.starts_with("\\\\.\\")
+        || lower.starts_with("\\\\?\\globalroot")
+        || (cfg!(unix) && path.starts_with("/dev"))
+}
+
+/// Absolute, symlink-free path for comparing destinations. For a file that
+/// does not exist yet, resolve its directory instead.
+fn resolve(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path)
+        .or_else(|e| match (path.parent(), path.file_name()) {
+            (Some(dir), Some(name)) => {
+                let dir = if dir.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    dir
+                };
+                std::fs::canonicalize(dir).map(|d| d.join(name))
+            }
+            _ => Err(e),
+        })
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn schema() -> Result<Exit, EtcherError> {
+    let schemas = serde_json::json!({
+        "event": schemars::schema_for!(Event),
+        "sourceMetadata": schemars::schema_for!(SourceMetadata),
+        "imageInspect": schemars::schema_for!(InspectOutput<'static>),
+        "drives": schemars::schema_for!(Vec<AssessedDrive>),
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&schemas).expect("schemas serialise")
+    );
+    Ok(Exit::Success)
+}

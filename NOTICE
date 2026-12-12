@@ -1,0 +1,12 @@
+Project Etcher
+Copyright 2026 Balena Ltd.
+
+This product includes software and test data derived from the following
+Apache-2.0 licensed projects by balena.io:
+
+- balenaEtcher       https://github.com/balena-io/etcher
+- etcher-sdk         https://github.com/balena-io-modules/etcher-sdk
+                     (test fixtures in tests/fixtures are copied from
+                     etcher-sdk tests/data at d572e6464cdf1930532a32abbba3b61e340aa5d1)
+- takeover           https://github.com/balena-os/takeover
+- migrator           https://github.com/balena-os/migrator
