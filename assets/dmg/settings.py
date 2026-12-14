@@ -8,8 +8,10 @@
 #
 # `app`, `icon` and `background` come from -D on the dmgbuild command line
 # (see the action), not hardcoded here: the same settings file builds both
-# architectures' dmgs in one job (Etcher-arm64.app / Etcher-x64.app), only
-# the app path differs between them.
+# architectures' dmgs in one job, each pointed at its own arch's
+# "Etcher.app" (kept apart by parent directory, not by the bundle's own
+# name — see the action's "Assemble Etcher.app" step), only the app path
+# differs between them.
 #
 # Icon positions, window geometry and icon size are ported as-is from the
 # old Electron MakerDMG config (forge.config.ts's `MakerDMG` options,
