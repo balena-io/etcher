@@ -157,7 +157,18 @@ fn contains_path(drive: &Drive, path: &Path) -> bool {
     drive
         .mountpoints
         .iter()
-        .any(|m| path.starts_with(Path::new(&m.path)))
+        .any(|m| normalize_case(&path).starts_with(normalize_case(Path::new(&m.path))))
+}
+
+/// NTFS is case-insensitive, but [`Path::starts_with`] isn't: a mountpoint
+/// reported in one case must still match a path `canonicalize` resolved in
+/// another.
+fn normalize_case(path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(path.to_string_lossy().to_lowercase())
+    } else {
+        path.to_path_buf()
+    }
 }
 
 /// On Windows `canonicalize` returns `\\?\C:\…`, which never starts with a
@@ -296,13 +307,20 @@ mod tests {
     #[test]
     fn source_drive_and_recommended_size() {
         let mut d = drive(8_000_000_000);
-        let dir = std::env::temp_dir();
+        // A private, guaranteed-fresh directory, not the shared system temp
+        // dir: on Windows CI runners `std::env::temp_dir()` can route
+        // through a reparse point that `canonicalize` resolves inconsistently
+        // between this call and `contains_path`'s own.
+        let dir = tempfile::tempdir().unwrap();
         d.mountpoints = vec![Mountpoint {
-            path: std::fs::canonicalize(&dir).unwrap().display().to_string(),
+            path: std::fs::canonicalize(dir.path())
+                .unwrap()
+                .display()
+                .to_string(),
             label: None,
         }];
         let img = ImageRequirements {
-            path: Some(dir.join("image.img")),
+            path: Some(dir.path().join("image.img")),
             size: Some(1_000),
             recommended_drive_size: Some(16_000_000_000),
             ..Default::default()
@@ -317,13 +335,16 @@ mod tests {
 
     #[test]
     fn drive_contains_path_matches_a_mounted_destination() {
-        let dir = std::env::temp_dir();
+        let dir = tempfile::tempdir().unwrap();
         let mut d = drive(8_000_000_000);
         d.mountpoints = vec![Mountpoint {
-            path: std::fs::canonicalize(&dir).unwrap().display().to_string(),
+            path: std::fs::canonicalize(dir.path())
+                .unwrap()
+                .display()
+                .to_string(),
             label: None,
         }];
-        assert!(drive_contains_path(&d, &dir.join("clone-out.img")));
+        assert!(drive_contains_path(&d, &dir.path().join("clone-out.img")));
         assert!(!drive_contains_path(
             &d,
             Path::new("/definitely/not/mounted/x.img")

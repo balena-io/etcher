@@ -45,21 +45,19 @@ fn serve_once(body: Vec<u8>) -> String {
     url
 }
 
-/// Builds a `Command` for the compiled `etcher` binary. Under `cross`, the
-/// top-level test harness runs through QEMU automatically, but a plain
-/// `Command::new(env!("CARGO_BIN_EXE_etcher"))` execs the foreign-arch binary
-/// directly and fails (`ENOEXEC`, then a shell misinterpreting the raw ELF
-/// bytes). `cross` sets `CROSS_RUNNER` to the qemu invocation to wrap such
-/// subprocesses in; honor it when present.
+/// `cross` wraps every Linux target's test binary in its own sandboxing
+/// runner (`/linux-runner`, exposed to the test process as `CROSS_RUNNER`) —
+/// even the native-equivalent target, not just foreign architectures.
+/// Re-invoking that runner from inside a test to spawn another subprocess
+/// isn't supported the way a plain cross-compiled binary swap is: these
+/// tests get full, unsandboxed coverage from `.github/actions/test` instead
+/// (runs natively on each OS, no `cross` involved), so skip them here rather
+/// than fight `cross`'s container internals.
+fn skip_under_cross() -> bool {
+    std::env::var_os("CROSS_RUNNER").is_some()
+}
+
 fn etcher_cmd() -> Command {
-    if let Ok(runner) = std::env::var("CROSS_RUNNER") {
-        let mut parts = runner.split_whitespace();
-        if let Some(program) = parts.next() {
-            let mut cmd = Command::new(program);
-            cmd.args(parts).arg(env!("CARGO_BIN_EXE_etcher"));
-            return cmd;
-        }
-    }
     Command::new(env!("CARGO_BIN_EXE_etcher"))
 }
 
@@ -84,6 +82,9 @@ fn events(output: &Output) -> Vec<Event> {
 
 #[test]
 fn json_flash_emits_ndjson_and_exits_zero() {
+    if skip_under_cross() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("out.img");
     let source = fixture("gz/etcher-test.img.gz");
@@ -116,6 +117,9 @@ fn json_flash_emits_ndjson_and_exits_zero() {
 
 #[test]
 fn existing_destination_needs_yes() {
+    if skip_under_cross() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("out.img");
     std::fs::write(&out, b"keep me").unwrap();
@@ -137,6 +141,9 @@ fn existing_destination_needs_yes() {
 
 #[test]
 fn refuses_to_overwrite_source() {
+    if skip_under_cross() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("image.img");
     std::fs::copy(fixture("images/etcher-test.img"), &image).unwrap();
@@ -147,6 +154,9 @@ fn refuses_to_overwrite_source() {
 
 #[test]
 fn unsupported_format_fails_with_code() {
+    if skip_under_cross() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("out.img");
     let source = fixture("zip/zip-deflate64.zip");
@@ -166,6 +176,9 @@ fn unsupported_format_fails_with_code() {
 
 #[test]
 fn inspect_json() {
+    if skip_under_cross() {
+        return;
+    }
     let source = fixture("xz/etcher-test.img.xz");
     let output = etcher(&["--json", "image", "inspect", source.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(0));
@@ -177,6 +190,9 @@ fn inspect_json() {
 
 #[test]
 fn flash_from_url_downloads_then_flashes() {
+    if skip_under_cross() {
+        return;
+    }
     let body = std::fs::read(fixture("images/etcher-test.img")).unwrap();
     let url = serve_once(body.clone());
     let dir = tempfile::tempdir().unwrap();
@@ -210,6 +226,9 @@ fn flash_from_url_downloads_then_flashes() {
 /// can't hang the test itself), and the real assertion is on `overlapped`.
 #[test]
 fn flash_from_url_overlaps_downloading_with_writing() {
+    if skip_under_cross() {
+        return;
+    }
     let body = std::fs::read(fixture("images/etcher-test.img")).unwrap();
     let half = body.len() / 2;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -309,6 +328,9 @@ fn flash_from_url_overlaps_downloading_with_writing() {
 /// regression-tests the `TerminalGate` that closes it.
 #[test]
 fn flash_from_a_zip_url_keeps_done_as_the_last_event_even_if_the_trailer_lags() {
+    if skip_under_cross() {
+        return;
+    }
     let zip = std::fs::read(fixture("zip/zip-directory-etcher-test-only.zip")).unwrap();
     let reference = std::fs::read(fixture("images/etcher-test.img")).unwrap();
     // Comfortably more than one end-of-central-directory record (22 bytes)
@@ -373,6 +395,9 @@ fn flash_from_a_zip_url_keeps_done_as_the_last_event_even_if_the_trailer_lags() 
 
 #[test]
 fn inspect_from_url() {
+    if skip_under_cross() {
+        return;
+    }
     let body = std::fs::read(fixture("images/etcher-test.img")).unwrap();
     let url = serve_once(body);
     let output = etcher(&["--json", "image", "inspect", &url]);
@@ -388,6 +413,9 @@ fn inspect_from_url() {
 
 #[test]
 fn etcher_scheme_links_are_unwrapped() {
+    if skip_under_cross() {
+        return;
+    }
     let body = std::fs::read(fixture("images/etcher-test.img")).unwrap();
     let url = serve_once(body);
     let link = format!("etcher://{url}");
@@ -402,6 +430,9 @@ fn etcher_scheme_links_are_unwrapped() {
 
 #[test]
 fn etcher_scheme_to_a_local_path_is_refused() {
+    if skip_under_cross() {
+        return;
+    }
     let output = etcher(&["--json", "image", "inspect", "etcher:///etc/passwd"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(matches!(
@@ -412,6 +443,9 @@ fn etcher_scheme_to_a_local_path_is_refused() {
 
 #[test]
 fn schema_is_json() {
+    if skip_under_cross() {
+        return;
+    }
     let output = etcher(&["schema"]);
     assert_eq!(output.status.code(), Some(0));
     let schema: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -423,6 +457,9 @@ fn schema_is_json() {
 
 #[test]
 fn refuses_device_paths_and_duplicates() {
+    if skip_under_cross() {
+        return;
+    }
     let source = fixture("images/etcher-test.img");
     let src = source.to_str().unwrap();
     // Windows raw disk paths are refused on every OS, before anything is opened.
@@ -448,6 +485,9 @@ fn refuses_device_paths_and_duplicates() {
 /// hardware, unlike an actual clone (see `e2e_macos_flash.rs`).
 #[test]
 fn clone_refuses_an_unknown_source_drive() {
+    if skip_under_cross() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("out.img");
     for from in ["/dev/disk999999", "/not/a/device/path"] {
@@ -470,6 +510,9 @@ fn clone_refuses_an_unknown_source_drive() {
 /// device does not exist), reporting the failure over the channel.
 #[test]
 fn helper_talks_the_ipc_protocol_and_refuses_bad_requests() {
+    if skip_under_cross() {
+        return;
+    }
     use etcher_core::ipc::{HelperListener, Request, StreamedImage};
     use std::time::Duration;
 
@@ -526,6 +569,9 @@ fn helper_talks_the_ipc_protocol_and_refuses_bad_requests() {
 
 #[test]
 fn bare_etcher_with_json_and_no_terminal_is_a_usage_error() {
+    if skip_under_cross() {
+        return;
+    }
     // `--json` callers (scripts, agents) must never land in a UI — the
     // terminal UI needs a TTY, and bare `etcher` falls back to the native
     // GUI without one (a double-click with no args), but neither applies
@@ -540,6 +586,9 @@ fn bare_etcher_with_json_and_no_terminal_is_a_usage_error() {
 #[cfg(unix)]
 #[test]
 fn detached_helper_returns_at_once_and_connects() {
+    if skip_under_cross() {
+        return;
+    }
     use etcher_core::ipc::{HelperListener, Request};
     use std::time::Duration;
 
@@ -565,6 +614,9 @@ fn detached_helper_returns_at_once_and_connects() {
 
 #[test]
 fn tui_without_a_terminal_fails_cleanly() {
+    if skip_under_cross() {
+        return;
+    }
     // `etcher tui` in a script must not panic setting up a screen.
     let output = etcher(&["tui"]);
     assert_eq!(output.status.code(), Some(3));
@@ -579,6 +631,9 @@ fn tui_without_a_terminal_fails_cleanly() {
 
 #[test]
 fn drives_list_json_includes_a_usbboot_array() {
+    if skip_under_cross() {
+        return;
+    }
     // No real Compute Module in CI/this sandbox, so it's always empty here —
     // this only locks in the output's shape (an object with both keys, not
     // the bare `Vec<AssessedDrive>` array it used to be).
@@ -591,6 +646,9 @@ fn drives_list_json_includes_a_usbboot_array() {
 
 #[test]
 fn usbboot_refuses_an_unknown_port() {
+    if skip_under_cross() {
+        return;
+    }
     let output = etcher(&["--json", "usbboot", "--to", "nonexistent-port"]);
     assert_eq!(output.status.code(), Some(3));
     assert!(matches!(
@@ -601,6 +659,9 @@ fn usbboot_refuses_an_unknown_port() {
 
 #[test]
 fn flash_refuses_an_unknown_usbboot_target() {
+    if skip_under_cross() {
+        return;
+    }
     let source = fixture("images/etcher-test.img");
     let output = etcher(&[
         "--json",
