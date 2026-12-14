@@ -47,6 +47,52 @@ runs:
           echo "generic_arch=${GENERIC_ARCH}"
         } >> "${GITHUB_OUTPUT}"
 
+    # Moved up from right before "Assemble Etcher.app" (its natural
+    # position): this step doesn't touch anything the builds below produce,
+    # and putting it after two full `cargo build --release` passes (both
+    # macOS architectures) meant every CI iteration on signing itself had to
+    # wait out a long, unrelated build first. Matches master's own ordering,
+    # which also imports the cert before building anything.
+    - name: Import Apple code signing certificate
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        KEY_CHAIN=build.keychain
+        CERTIFICATE_P12=certificate.p12
+
+        # Recreate the certificate from the secure environment variable
+        echo $CERTIFICATE_P12_B64 | base64 --decode > $CERTIFICATE_P12
+
+        # Create a keychain
+        security create-keychain -p actions $KEY_CHAIN
+
+        # Make the keychain the default so identities are found
+        security default-keychain -s $KEY_CHAIN
+
+        # Unlock the keychain
+        security unlock-keychain -p actions $KEY_CHAIN
+
+        security import $CERTIFICATE_P12 -k $KEY_CHAIN -P $CERTIFICATE_PASSWORD -T /usr/bin/codesign
+
+        security set-key-partition-list -S apple-tool:,apple: -s -k actions $KEY_CHAIN
+
+        # remove certs
+        rm -fr *.p12
+
+        # Everything above this line is master's step, byte for byte. Below
+        # is the only addition, needed because our pipeline (unlike
+        # electron-forge, which signs and notarizes inline in one long step)
+        # splits codesign/notarize into their own later step: extend the
+        # keychain's auto-relock timeout past the default ~5 minutes (a
+        # notarytool --wait can take longer), and capture the identity our
+        # manual `codesign` calls need, since nothing auto-detects it for us.
+        security set-keychain-settings -lut 7200 $KEY_CHAIN
+        IDENTITY="$(security find-identity -v -p codesigning $KEY_CHAIN | head -1 | grep -oE '"[^"]+"' | tr -d '"')"
+        echo "APPLE_SIGNING_IDENTITY=${IDENTITY}" >> "$GITHUB_ENV"
+      env:
+        CERTIFICATE_P12_B64: ${{ fromJSON(inputs.secrets).APPLE_SIGNING }}
+        CERTIFICATE_PASSWORD: ${{ fromJSON(inputs.secrets).APPLE_SIGNING_PASSWORD }}
+
     - name: Build etcher (release, with the GUI feature)
       if: runner.os != 'macOS'
       shell: bash
@@ -224,52 +270,15 @@ runs:
     # macOS: hand-assembled Etcher.app, codesigned + notarized, then a .dmg
     # (itself also codesigned + notarized — Apple requires the final
     # distributed artifact to carry its own notarization, not just the
-    # .app inside it).
-    # ---------------------------------------------------------------------
-    - name: Import Apple code signing certificate
-      if: runner.os == 'macOS'
-      shell: bash
-      run: |
-        KEY_CHAIN=build.keychain
-        CERTIFICATE_P12=certificate.p12
-
-        # Recreate the certificate from the secure environment variable
-        echo $CERTIFICATE_P12_B64 | base64 --decode > $CERTIFICATE_P12
-
-        # Create a keychain
-        security create-keychain -p actions $KEY_CHAIN
-
-        # Make the keychain the default so identities are found
-        security default-keychain -s $KEY_CHAIN
-
-        # Unlock the keychain
-        security unlock-keychain -p actions $KEY_CHAIN
-
-        security import $CERTIFICATE_P12 -k $KEY_CHAIN -P $CERTIFICATE_PASSWORD -T /usr/bin/codesign
-
-        security set-key-partition-list -S apple-tool:,apple: -s -k actions $KEY_CHAIN
-
-        # remove certs
-        rm -fr *.p12
-
-        # Everything above this line is master's step, byte for byte. Below
-        # is the only addition, needed because our pipeline (unlike
-        # electron-forge, which signs and notarizes inline in one long step)
-        # splits codesign/notarize into their own later step: extend the
-        # keychain's auto-relock timeout past the default ~5 minutes (a
-        # notarytool --wait can take longer), and capture the identity our
-        # manual `codesign` calls need, since nothing auto-detects it for us.
-        security set-keychain-settings -lut 7200 $KEY_CHAIN
-        IDENTITY="$(security find-identity -v -p codesigning $KEY_CHAIN | head -1 | grep -oE '"[^"]+"' | tr -d '"')"
-        echo "APPLE_SIGNING_IDENTITY=${IDENTITY}" >> "$GITHUB_ENV"
-      env:
-        CERTIFICATE_P12_B64: ${{ fromJSON(inputs.secrets).APPLE_SIGNING }}
-        CERTIFICATE_PASSWORD: ${{ fromJSON(inputs.secrets).APPLE_SIGNING_PASSWORD }}
-
+    # .app inside it). The cert itself was imported earlier, right after
+    # "Determine application version and host arch" — see that step's
+    # comment for why it moved.
+    #
     # The steps below loop over both target triples in bash (one array,
     # `target:generic_arch` pairs) rather than relying on a matrix
     # dimension, since a composite action's steps aren't matrixable on
     # their own — see the "one runner" note above for why both run here.
+    # ---------------------------------------------------------------------
     - name: Assemble Etcher.app (both architectures)
       if: runner.os == 'macOS'
       # Deliberately no CFBundleURLTypes/etcher:// registration here: per
