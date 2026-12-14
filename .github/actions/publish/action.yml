@@ -1,84 +1,58 @@
 ---
 name: package and publish GitHub (draft) release
+description: "Packages and publishes a GitHub (draft) release for the etcher project"
 # https://github.com/product-os/flowzone/tree/master/.github/actions
+#
+# Rewritten (2026-12-11) for the Rust rewrite: a single `etcher` binary
+# (apps/etcher-cli, built with --features gui so the CLI, terminal UI, and
+# native GUI are all in it) replaces the old Electron/electron-forge
+# pipeline. No `custom-*` source artifact download here: this action only
+# packages and publishes a release; `.github/actions/test` (restored
+# 2026-12-14, see its own header comment) handles native per-OS
+# fmt/clippy/test instead. `custom_publish` in product-os/flowzone's
+# flowzone.yml already checks out the versioned commit before invoking
+# this action, so the usual repo checkout is already done by the time
+# these steps run.
 inputs:
   json:
-    description: 'JSON stringified object containing all the inputs from the calling workflow'
+    description: "JSON stringified object containing all the inputs from the calling workflow"
     required: true
   secrets:
-    description: 'JSON stringified object containing all the secrets from the calling workflow'
+    description: "JSON stringified object containing all the secrets from the calling workflow"
     required: true
-
-  # --- custom environment
-  NODE_VERSION:
-    type: string
-    # Beware that native modules will be built for this version,
-    # which might not be compatible with the one used by pkg (see forge.sidecar.ts)
-    default: '24'
-  VERBOSE:
-    type: string
-    default: 'true'
+  variables:
+    description: "JSON stringified object containing all the variables from the calling workflow"
+    required: false
 
 runs:
   # https://docs.github.com/en/actions/creating-actions/creating-a-composite-action
-  using: 'composite'
+  using: "composite"
   steps:
-    - name: Download custom source artifact
-      uses: actions/download-artifact@v4
-      with:
-        name: custom-${{ github.event.pull_request.head.sha || github.event.head_commit.id }}-${{ runner.os }}-${{ runner.arch }}
-        path: ${{ runner.temp }}
-
-    - name: Extract custom source artifact
-      if: runner.os != 'Windows'
-      shell: bash
-      working-directory: .
-      run: tar -xf ${{ runner.temp }}/custom.tgz
-
-    - name: Extract custom source artifact
-      if: runner.os == 'Windows'
-      shell: pwsh
-      working-directory: .
-      run: C:\"Program Files"\Git\usr\bin\tar.exe --force-local -xf ${{ runner.temp }}\custom.tgz
-
-    - name: Setup Node.js
-      uses: actions/setup-node@v3
-      with:
-        node-version: ${{ inputs.NODE_VERSION }}
-        cache: npm
-
-    - name: Install host dependencies
-      if: runner.os == 'Linux'
+    - name: Determine application version and host arch
+      id: version
       shell: bash
       run: |
-        sudo apt-get update && sudo apt-get install -y --no-install-recommends fakeroot dpkg rpm
+        APPLICATION_VERSION="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "etcher-cli") | .version')"
+        # electron-builder-style arch labels, used in the macOS/Windows
+        # artifact filenames below (the .deb/.rpm tools already encode
+        # their own, differently-spelled arch in their default filenames,
+        # so those are left alone).
+        case "${RUNNER_ARCH}" in
+          X64) GENERIC_ARCH=x64 ;;
+          ARM64) GENERIC_ARCH=arm64 ;;
+          *) GENERIC_ARCH="$(echo "${RUNNER_ARCH}" | tr '[:upper:]' '[:lower:]')" ;;
+        esac
+        {
+          echo "version=${APPLICATION_VERSION}"
+          echo "generic_arch=${GENERIC_ARCH}"
+        } >> "${GITHUB_OUTPUT}"
 
-    # rpmbuild will strip binaries by default, which breaks the sidecar.
-    # Use a macro to override the "strip" to bypass stripping.
-    - name: Configure rpmbuild to not strip executables
-      if: runner.os == 'Linux'
-      shell: bash
-      run: echo '%__strip  /usr/bin/true' > ~/.rpmmacros
-
-    - name: Install host dependencies
-      if: runner.os == 'macOS'
-      # FIXME: Python 3.12 dropped distutils that node-gyp depends upon.
-      # This is a temporary workaround to make the job use Python 3.11 until
-      # we update to npm 10+.
-      uses: actions/setup-python@d27e3f3d7c64b4bbf8e4abfb9b63b83e846e0435 # v4
-      with:
-        python-version: '3.11'
-
-    # see the test action
-    - name: Cache pkg base binaries
-      uses: actions/cache@v4
-      with:
-        path: ~/.pkg-cache
-        key: pkg-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.json') }}
-        restore-keys: pkg-cache-${{ runner.os }}-${{ runner.arch }}
-
-    # https://www.electron.build/code-signing.html
-    # https://dev.to/rwwagner90/signing-electron-apps-with-github-actions-4cof
+    # Moved up from right before "Assemble Etcher.app" (its natural
+    # position): this step doesn't touch anything the builds below produce,
+    # and putting it after two full `cargo build --release` passes (both
+    # macOS architectures) meant every CI iteration on signing itself had to
+    # wait out a long, unrelated build first. Matches master's own ordering,
+    # which also imports the cert before building anything.
     - name: Import Apple code signing certificate
       if: runner.os == 'macOS'
       shell: bash
@@ -104,10 +78,73 @@ runs:
 
         # remove certs
         rm -fr *.p12
+
+        # Everything above this line is master's step, byte for byte. Below
+        # is the only addition, needed because our pipeline (unlike
+        # electron-forge, which signs and notarizes inline in one long step)
+        # splits codesign/notarize into their own later step: extend the
+        # keychain's auto-relock timeout past the default ~5 minutes (a
+        # notarytool --wait can take longer), and capture the identity our
+        # manual `codesign` calls need, since nothing auto-detects it for us.
+        security set-keychain-settings -lut 7200 $KEY_CHAIN
+        IDENTITY="$(security find-identity -v -p codesigning $KEY_CHAIN | head -1 | grep -oE '"[^"]+"' | tr -d '"')"
+        echo "APPLE_SIGNING_IDENTITY=${IDENTITY}" >> "$GITHUB_ENV"
       env:
         CERTIFICATE_P12_B64: ${{ fromJSON(inputs.secrets).APPLE_SIGNING }}
         CERTIFICATE_PASSWORD: ${{ fromJSON(inputs.secrets).APPLE_SIGNING_PASSWORD }}
 
+    - name: Build etcher (release, with the GUI feature)
+      if: runner.os != 'macOS'
+      shell: bash
+      run: cargo build --release -p etcher-cli --features gui
+
+    # macOS: one runner (Apple Silicon) cross-compiles both architectures
+    # instead of running the job on two separate runners (an Intel one and
+    # an Apple Silicon one, as the old Electron-era matrix did) — codesign,
+    # notarytool and hdiutil all operate on the built artifact and don't
+    # care what arch built it, so there's nothing native-only about doing
+    # this on one host. Saves a full (pricier, "large") runner per release.
+    - name: Build etcher for both macOS architectures
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        set -euo pipefail
+        rustup target add x86_64-apple-darwin aarch64-apple-darwin
+        for target in aarch64-apple-darwin x86_64-apple-darwin; do
+          cargo build --release -p etcher-cli --features gui --target "${target}"
+        done
+
+    # ---------------------------------------------------------------------
+    # Linux: .deb (cargo-deb) + .rpm (cargo-generate-rpm). Both ship the one
+    # binary built above, so they both get the CLI, the terminal UI, and
+    # `etcher gui`.
+    #
+    # An AppImage (via linuxdeploy) used to be built here too; removed while
+    # it's in doubt whether linuxdeploy's output even works correctly for
+    # this binary — reintroduce once that's actually verified, rather than
+    # ship an unverified artifact.
+    # ---------------------------------------------------------------------
+    - name: Install Linux packaging tools
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        cargo install cargo-deb cargo-generate-rpm --locked
+
+    - name: Build .deb
+      if: runner.os == 'Linux'
+      shell: bash
+      run: cargo deb -p etcher-cli --no-build --no-strip
+
+    - name: Build .rpm
+      if: runner.os == 'Linux'
+      shell: bash
+      run: cargo generate-rpm -p apps/etcher-cli
+
+    # ---------------------------------------------------------------------
+    # Windows: .msi via cargo-wix, then DigiCert-signed (same signing
+    # mechanics as the old Electron pipeline: smctl.exe/signtool.exe via
+    # DigiCert Signing Manager).
+    # ---------------------------------------------------------------------
     - name: Import Windows code signing certificate
       if: runner.os == 'Windows'
       id: import_win_signing_cert
@@ -122,89 +159,383 @@ runs:
       env:
         SM_CLIENT_CERT_FILE_B64: ${{ fromJSON(inputs.secrets).SM_CLIENT_CERT_FILE_B64 }}
 
-    - name: Package release
+    - name: Set up DigiCert Signing Manager Tools
+      if: runner.os == 'Windows'
       shell: bash
-      # IMPORTANT: before making changes to this step please consult @engineering in balena's chat.
       run: |
-        ## FIXME: causes issues with `xxhash` which tries to load a debug build which doens't exist and cannot be compiled
-        # if [[ '${{ inputs.VERBOSE }}' =~ on|On|Yes|yes|true|True ]]; then
-        #  export DEBUG='electron-forge:*,sidecar'
-        # fi
+        set -euo pipefail
 
-        APPLICATION_VERSION="$(jq -r '.version' package.json)"
-        HOST_ARCH="$(echo "${RUNNER_ARCH}" | tr '[:upper:]' '[:lower:]')"
+        curl --silent --retry 3 --fail https://one.digicert.com/signingmanager/api-ui/v1/releases/smtools-windows-x64.msi/download \
+          -H "x-api-key:$SM_API_KEY" \
+          -o smtools-windows-x64.msi
+        msiexec -i smtools-windows-x64.msi -qn
+        PATH="/c/Program Files/DigiCert/DigiCert One Signing Manager Tools:${PATH}"
+        smksp_registrar.exe list
+        smctl.exe keypair ls
+        smctl.exe windows certsync
+        /c/Windows/System32/certutil.exe -csp "DigiCert Signing Manager KSP" -key -user
+      env:
+        SM_CLIENT_CERT_PASSWORD: ${{ fromJSON(inputs.secrets).SM_CLIENT_CERT_PASSWORD }}
+        SM_CLIENT_CERT_FILE: '${{ runner.temp }}\Certificate_pkcs12.p12'
+        SM_HOST: ${{ fromJSON(inputs.secrets).SM_HOST }}
+        SM_API_KEY: ${{ fromJSON(inputs.secrets).SM_API_KEY }}
 
-        if [[ "${RUNNER_OS}" == Linux ]]; then
-          PLATFORM=Linux
-          SHA256SUM_BIN=sha256sum
-
-        elif [[ "${RUNNER_OS}" == macOS ]]; then
-          PLATFORM=Darwin
-          SHA256SUM_BIN='shasum -a 256'
-
-        elif [[ "${RUNNER_OS}" == Windows ]]; then
-          PLATFORM=Windows
-          SHA256SUM_BIN=sha256sum
-          # see the test action
-          export npm_config_foreground_scripts=true
-
-          # Install DigiCert Signing Manager Tools
-          curl --silent --retry 3 --fail https://one.digicert.com/signingmanager/api-ui/v1/releases/smtools-windows-x64.msi/download \
-            -H "x-api-key:$SM_API_KEY" \
-            -o smtools-windows-x64.msi
-          msiexec -i smtools-windows-x64.msi -qn
-          PATH="/c/Program Files/DigiCert/DigiCert One Signing Manager Tools:${PATH}"
-          smksp_registrar.exe list
-          smctl.exe keypair ls
-          smctl.exe windows certsync
-          /c/Windows/System32/certutil.exe -csp "DigiCert Signing Manager KSP" -key -user
-
-          # (signtool.exe) https://github.com/actions/runner-images/blob/main/images/win/Windows2019-Readme.md#installed-windows-sdks
-          PATH="/c/Program Files (x86)/Windows Kits/10/bin/${runner_arch}:${PATH}"
-
-        else
-          echo "ERROR: unexpected runner OS: ${RUNNER_OS}"
+    - name: Sign etcher.exe
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        PATH="/c/Program Files/DigiCert/DigiCert One Signing Manager Tools:${PATH}"
+        # The old Electron pipeline ran certsync and the actual signtool call
+        # back-to-back in one shell step; we'd split them across separate
+        # steps (with a `cargo build`/`cargo wix` in between), and signtool
+        # then couldn't find the cert at all ("No certificates were found
+        # that met all the given criteria") despite certsync having
+        # succeeded earlier in the job. Re-sync here, immediately before
+        # signing, rather than trust it survives the process boundary.
+        smctl.exe windows certsync
+        /c/Windows/System32/certutil.exe -csp "DigiCert Signing Manager KSP" -key -user
+        # The old action hardcoded a `${runner_arch}` bash variable here,
+        # which is unset (the real value is `$RUNNER_ARCH`, e.g. `X64`) —
+        # that line silently did nothing before, it just happened not to
+        # matter because Squirrel's own signtool call didn't depend on this
+        # action's PATH. Find signtool.exe for real instead of guessing the
+        # path, since we now call it directly.
+        SIGNTOOL="$(find '/c/Program Files (x86)/Windows Kits/10/bin' -iname signtool.exe -path '*x64*' | sort -V | tail -1)"
+        if [[ -z "${SIGNTOOL}" ]]; then
+          echo "::error::signtool.exe not found under Windows Kits" >&2
           exit 1
         fi
-
-        # Currently, we can only build for the host architecture.
-        npx electron-forge make
-
-        echo "version=${APPLICATION_VERSION}" >> $GITHUB_OUTPUT
-
-        # collect all artifacts from subdirectories under a common top-level directory
-        mkdir -p dist
-        find ./out/make -type f \( \
-          -iname "*.zip" -o        \
-          -iname "*.dmg" -o        \
-          -iname "*.rpm" -o        \
-          -iname "*.deb" -o        \
-          -iname "*.AppImage" -o   \
-          -iname "*Setup.exe"      \
-        \) -ls -exec cp '{}' dist/ \;
-
-        if [[ -n "${SHA256SUM_BIN}" ]]; then
-          # Compute and save digests.
-          cd dist/
-          ${SHA256SUM_BIN} *.* >"SHA256SUMS.${PLATFORM}.${HOST_ARCH}.txt"
-        fi
+        echo "Using signtool: ${SIGNTOOL}"
+        "${SIGNTOOL}" sign \
+          -sha1 "${SM_CODE_SIGNING_CERT_SHA1_HASH}" \
+          -tr "${TIMESTAMP_SERVER}" -td sha256 -fd sha256 -d balena-etcher \
+          target/release/etcher.exe
       env:
-        # ensure we sign the artifacts
-        NODE_ENV: production
-        # analytics tokens
-        SENTRY_TOKEN: https://739bbcfc0ba4481481138d3fc831136d@o95242.ingest.sentry.io/4504451487301632
-        AMPLITUDE_TOKEN: 'balena-etcher'
-        # Apple notarization
-        XCODE_APP_LOADER_EMAIL: ${{ fromJSON(inputs.secrets).XCODE_APP_LOADER_EMAIL }}
-        XCODE_APP_LOADER_PASSWORD: ${{ fromJSON(inputs.secrets).XCODE_APP_LOADER_PASSWORD }}
-        XCODE_APP_LOADER_TEAM_ID: ${{ fromJSON(inputs.secrets).XCODE_APP_LOADER_TEAM_ID }}
-        # Windows signing
         SM_CLIENT_CERT_PASSWORD: ${{ fromJSON(inputs.secrets).SM_CLIENT_CERT_PASSWORD }}
         SM_CLIENT_CERT_FILE: '${{ runner.temp }}\Certificate_pkcs12.p12'
         SM_HOST: ${{ fromJSON(inputs.secrets).SM_HOST }}
         SM_API_KEY: ${{ fromJSON(inputs.secrets).SM_API_KEY }}
         SM_CODE_SIGNING_CERT_SHA1_HASH: ${{ fromJSON(inputs.secrets).SM_CODE_SIGNING_CERT_SHA1_HASH }}
         TIMESTAMP_SERVER: http://timestamp.digicert.com
+
+    - name: Build .msi
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        cargo install cargo-wix --locked
+        # cargo-wix's stock template (apps/etcher-cli/wix/main.wxs) refers to
+        # `wix\License.rtf` expecting the WiX toolset to run with the crate
+        # directory as its working directory — true when you `cd` into a
+        # crate and run `cargo wix` with no args, but not when invoked with
+        # `-p` from the workspace root as we did here, which left `light.exe`
+        # looking for `wix\License.rtf` relative to the repo root instead and
+        # failing with "the system cannot find the file". `cd` into the
+        # crate so that assumption holds, same as a plain local `cargo wix`.
+        # `-p`/`--package` is still required even from inside the crate's own
+        # directory: cargo-wix refuses to guess which workspace member to
+        # build ("Workspace detected. Please pass a package name.").
+        ( cd apps/etcher-cli && \
+          cargo wix -p etcher-cli --no-build --nocapture --install-version "${VERSION}" \
+            --output "../../target/wix/Etcher-${VERSION}-x64.msi" )
+      env:
+        VERSION: ${{ steps.version.outputs.version }}
+
+    - name: Sign the .msi
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        PATH="/c/Program Files/DigiCert/DigiCert One Signing Manager Tools:${PATH}"
+        # See "Sign etcher.exe"'s comment: re-sync in the same step/process
+        # as the signtool call rather than trust an earlier step's sync.
+        smctl.exe windows certsync
+        /c/Windows/System32/certutil.exe -csp "DigiCert Signing Manager KSP" -key -user
+        SIGNTOOL="$(find '/c/Program Files (x86)/Windows Kits/10/bin' -iname signtool.exe -path '*x64*' | sort -V | tail -1)"
+        echo "Using signtool: ${SIGNTOOL}"
+        "${SIGNTOOL}" sign \
+          -sha1 "${SM_CODE_SIGNING_CERT_SHA1_HASH}" \
+          -tr "${TIMESTAMP_SERVER}" -td sha256 -fd sha256 -d balena-etcher \
+          "target/wix/Etcher-${VERSION}-x64.msi"
+      env:
+        VERSION: ${{ steps.version.outputs.version }}
+        SM_CLIENT_CERT_PASSWORD: ${{ fromJSON(inputs.secrets).SM_CLIENT_CERT_PASSWORD }}
+        SM_CLIENT_CERT_FILE: '${{ runner.temp }}\Certificate_pkcs12.p12'
+        SM_HOST: ${{ fromJSON(inputs.secrets).SM_HOST }}
+        SM_API_KEY: ${{ fromJSON(inputs.secrets).SM_API_KEY }}
+        SM_CODE_SIGNING_CERT_SHA1_HASH: ${{ fromJSON(inputs.secrets).SM_CODE_SIGNING_CERT_SHA1_HASH }}
+        TIMESTAMP_SERVER: http://timestamp.digicert.com
+
+    # ---------------------------------------------------------------------
+    # macOS: hand-assembled Etcher.app, codesigned + notarized, then a .dmg
+    # (itself also codesigned + notarized — Apple requires the final
+    # distributed artifact to carry its own notarization, not just the
+    # .app inside it). The cert itself was imported earlier, right after
+    # "Determine application version and host arch" — see that step's
+    # comment for why it moved.
+    #
+    # The steps below loop over both target triples in bash (one array,
+    # `target:generic_arch` pairs) rather than relying on a matrix
+    # dimension, since a composite action's steps aren't matrixable on
+    # their own — see the "one runner" note above for why both run here.
+    # ---------------------------------------------------------------------
+    - name: Assemble Etcher.app (both architectures)
+      if: runner.os == 'macOS'
+      # Deliberately no CFBundleURLTypes/etcher:// registration here: per
+      # CLAUDE.md, on macOS the scheme would arrive as an Apple Event, which
+      # nothing in this binary handles yet (winit/eframe support unconfirmed).
+      # Registering the scheme without a handler would make the OS hand
+      # clicked etcher:// links to this app only to have it silently drop
+      # them (same as a no-args launch) — worse than not claiming it at all.
+      shell: bash
+      env:
+        VERSION: ${{ steps.version.outputs.version }}
+      run: |
+        set -euo pipefail
+
+        for pair in aarch64-apple-darwin:arm64 x86_64-apple-darwin:x64; do
+          target="${pair%%:*}"
+          arch="${pair##*:}"
+          # Named "Etcher.app" (not "Etcher-${arch}.app"): dmgbuild copies
+          # this bundle into the .dmg under its own basename, and the
+          # distributed app must be called "Etcher.app" regardless of
+          # which architecture's build produced it. The two architectures
+          # stay separate via this per-arch parent directory instead.
+          APP="${RUNNER_TEMP}/${arch}/Etcher.app"
+          rm -rf "${APP}"
+          mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Resources"
+
+          cp "target/${target}/release/etcher" "${APP}/Contents/MacOS/etcher"
+          cp assets/icon.icns "${APP}/Contents/Resources/icon.icns"
+
+          cat > "${APP}/Contents/Info.plist" <<PLIST
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+          <key>CFBundleIdentifier</key>
+          <string>io.balena.etcher</string>
+          <key>CFBundleName</key>
+          <string>Etcher</string>
+          <key>CFBundleDisplayName</key>
+          <string>Etcher</string>
+          <key>CFBundleExecutable</key>
+          <string>etcher</string>
+          <key>CFBundleIconFile</key>
+          <string>icon</string>
+          <key>CFBundlePackageType</key>
+          <string>APPL</string>
+          <key>CFBundleInfoDictionaryVersion</key>
+          <string>6.0</string>
+          <key>CFBundleShortVersionString</key>
+          <string>${VERSION}</string>
+          <key>CFBundleVersion</key>
+          <string>${VERSION}</string>
+          <key>LSApplicationCategoryType</key>
+          <string>public.app-category.developer-tools</string>
+          <key>LSMinimumSystemVersion</key>
+          <string>11.0</string>
+          <key>NSHumanReadableCopyright</key>
+          <string>Copyright 2016-2026 Balena Ltd</string>
+          <key>NSHighResolutionCapable</key>
+          <true/>
+        </dict>
+        </plist>
+        PLIST
+
+          plutil -lint "${APP}/Contents/Info.plist"
+        done
+
+    - name: Codesign and notarize Etcher.app (both architectures)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        for arch in arm64 x64; do
+          APP="${RUNNER_TEMP}/${arch}/Etcher.app"
+
+          codesign --force --sign "${APPLE_SIGNING_IDENTITY}" --timestamp \
+            --options runtime \
+            --entitlements apps/etcher-cli/entitlements.mac.plist \
+            "${APP}"
+          codesign --verify --strict --verbose=2 "${APP}"
+
+          # notarytool doesn't accept a bare .app (a directory); zip it first.
+          ZIP="${RUNNER_TEMP}/Etcher-${arch}-notarize.zip"
+          ditto -c -k --keepParent "${APP}" "${ZIP}"
+
+          xcrun notarytool submit "${ZIP}" \
+            --apple-id "${XCODE_APP_LOADER_EMAIL}" \
+            --password "${XCODE_APP_LOADER_PASSWORD}" \
+            --team-id "${XCODE_APP_LOADER_TEAM_ID}" \
+            --wait --output-format json | tee "${RUNNER_TEMP}/notarize-app-${arch}.json"
+
+          STATUS="$(jq -r '.status' "${RUNNER_TEMP}/notarize-app-${arch}.json")"
+          if [[ "${STATUS}" != "Accepted" ]]; then
+            SUBMISSION_ID="$(jq -r '.id' "${RUNNER_TEMP}/notarize-app-${arch}.json")"
+            xcrun notarytool log "${SUBMISSION_ID}" \
+              --apple-id "${XCODE_APP_LOADER_EMAIL}" \
+              --password "${XCODE_APP_LOADER_PASSWORD}" \
+              --team-id "${XCODE_APP_LOADER_TEAM_ID}"
+            echo "::error::notarization of Etcher.app (${arch}) was not accepted (status: ${STATUS})"
+            exit 1
+          fi
+
+          xcrun stapler staple "${APP}"
+        done
+      env:
+        XCODE_APP_LOADER_EMAIL: ${{ fromJSON(inputs.secrets).XCODE_APP_LOADER_EMAIL }}
+        XCODE_APP_LOADER_PASSWORD: ${{ fromJSON(inputs.secrets).XCODE_APP_LOADER_PASSWORD }}
+        XCODE_APP_LOADER_TEAM_ID: ${{ fromJSON(inputs.secrets).XCODE_APP_LOADER_TEAM_ID }}
+
+    - name: Install dmgbuild
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The runner's Homebrew-managed Python refuses a plain `pip install`
+        # (PEP 668, "externally-managed-environment"). `pipx` gives dmgbuild
+        # its own isolated venv and symlinks just its CLI entry point into
+        # ~/.local/bin, which isn't on PATH yet in this non-interactive
+        # shell (that only happens via `pipx ensurepath`, which edits shell
+        # rc files nothing here sources), so add it explicitly.
+        pipx install dmgbuild
+        echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+
+    - name: Build, sign and notarize the .dmg (both architectures)
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        VERSION: ${{ steps.version.outputs.version }}
+        XCODE_APP_LOADER_EMAIL: ${{ fromJSON(inputs.secrets).XCODE_APP_LOADER_EMAIL }}
+        XCODE_APP_LOADER_PASSWORD: ${{ fromJSON(inputs.secrets).XCODE_APP_LOADER_PASSWORD }}
+        XCODE_APP_LOADER_TEAM_ID: ${{ fromJSON(inputs.secrets).XCODE_APP_LOADER_TEAM_ID }}
+      run: |
+        set -euo pipefail
+
+        for arch in arm64 x64; do
+          APP="${RUNNER_TEMP}/${arch}/Etcher.app"
+          DMG="Etcher-${VERSION}-${arch}.dmg"
+
+          # The Finder-background + icon-position layout (same geometry as
+          # the old Electron MakerDMG config, see assets/dmg/settings.py)
+          # rather than a plain non-visual image. dmgbuild writes the
+          # Finder window state straight into a .DS_Store, so — like the
+          # old appdmg-backed maker — it needs no logged-in GUI session
+          # and runs fine on a headless CI runner.
+          rm -f "${DMG}"
+          dmgbuild -s assets/dmg/settings.py \
+            -D app="${APP}" \
+            -D icon="assets/icon.icns" \
+            -D background="assets/dmg/background.png" \
+            "Etcher" "${DMG}"
+
+          codesign --force --sign "${APPLE_SIGNING_IDENTITY}" --timestamp "${DMG}"
+
+          xcrun notarytool submit "${DMG}" \
+            --apple-id "${XCODE_APP_LOADER_EMAIL}" \
+            --password "${XCODE_APP_LOADER_PASSWORD}" \
+            --team-id "${XCODE_APP_LOADER_TEAM_ID}" \
+            --wait --output-format json | tee "${RUNNER_TEMP}/notarize-dmg-${arch}.json"
+
+          STATUS="$(jq -r '.status' "${RUNNER_TEMP}/notarize-dmg-${arch}.json")"
+          if [[ "${STATUS}" != "Accepted" ]]; then
+            SUBMISSION_ID="$(jq -r '.id' "${RUNNER_TEMP}/notarize-dmg-${arch}.json")"
+            xcrun notarytool log "${SUBMISSION_ID}" \
+              --apple-id "${XCODE_APP_LOADER_EMAIL}" \
+              --password "${XCODE_APP_LOADER_PASSWORD}" \
+              --team-id "${XCODE_APP_LOADER_TEAM_ID}"
+            echo "::error::notarization of ${DMG} was not accepted (status: ${STATUS})"
+            exit 1
+          fi
+
+          xcrun stapler staple "${DMG}"
+        done
+
+    # ---------------------------------------------------------------------
+    # Raspberry Pi usbboot's two legacy kernel images (~27 MiB together):
+    # not embedded in the `etcher` binary (crates/etcher-usbboot/src/fetch.rs
+    # downloads them lazily instead, on first real use against a legacy
+    # board), but still need to exist *somewhere* for that code to fetch —
+    # this project's own release, at
+    # https://github.com/balena-io/etcher/releases/download/v<VERSION>/<filename>,
+    # which `fetch.rs` targets directly (no fallback to any other host —
+    # the user's explicit call). Staged on the Linux leg only: all three
+    # matrix legs build the same two files from the same pinned upstream
+    # commit, and uploading them three times would just mean Flowzone's
+    # `gh-release-*` artifact collection sees the same filenames repeated
+    # across OSes for no reason.
+    - name: Stage usbboot's legacy kernel images
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Pinned commit and SHA-256s must stay in sync with
+        # crates/etcher-usbboot/src/fetch.rs's LAZY_BLOBS — bump both
+        # together if upstream's content for these two files ever changes.
+        COMMIT=fc9c60b95863af5044af596450e7a2399ebec2a5
+        mkdir -p dist
+
+        declare -A SHA256S=(
+          [kernel.img]=92231fa048f3159924ef103ab98f08257229022ccea8825267268a89cef6b4dd
+          [kernel7.img]=df1821a56ac76cb2f196a3e0c94a8ffe755e86c1d6b7e0963cf79201deb0ba65
+        )
+        for FILE in kernel.img kernel7.img; do
+          curl -fsSL -o "dist/${FILE}" \
+            "https://raw.githubusercontent.com/balena-io-modules/node-raspberrypi-usbboot/${COMMIT}/blobs/raspberrypi/${FILE}"
+          ACTUAL="$(sha256sum "dist/${FILE}" | cut -d' ' -f1)"
+          EXPECTED="${SHA256S[${FILE}]}"
+          if [[ "${ACTUAL}" != "${EXPECTED}" ]]; then
+            echo "::error::${FILE} checksum mismatch: got ${ACTUAL}, expected ${EXPECTED}" >&2
+            exit 1
+          fi
+        done
+
+    # ---------------------------------------------------------------------
+    # Collect whatever this OS produced, same `dist/` + SHA256SUMS
+    # convention as before, so Flowzone's `gh-release-*` artifact-name
+    # matching (see README's "GitHub" section) keeps working unchanged.
+    # ---------------------------------------------------------------------
+    - name: Collect artifacts
+      shell: bash
+      env:
+        GENERIC_ARCH: ${{ steps.version.outputs.generic_arch }}
+      run: |
+        set -euo pipefail
+        mkdir -p dist
+
+        if [[ "${RUNNER_OS}" == Linux ]]; then
+          PLATFORM=Linux
+          SHA256SUM_BIN=sha256sum
+          find target/debian target/generate-rpm . -maxdepth 1 -type f \( \
+            -iname "*.deb" -o -iname "*.rpm" \
+          \) -exec cp '{}' dist/ \; 2>/dev/null || true
+
+        elif [[ "${RUNNER_OS}" == macOS ]]; then
+          # One runner now builds both arm64 and x64 dmgs (see "Build etcher
+          # for both macOS architectures" above), so there's no single arch
+          # to name this job by — the sums file below covers both.
+          PLATFORM=Darwin
+          SHA256SUM_BIN='shasum -a 256'
+          cp Etcher-*.dmg dist/
+
+        elif [[ "${RUNNER_OS}" == Windows ]]; then
+          PLATFORM=Windows
+          SHA256SUM_BIN=sha256sum
+          cp target/wix/Etcher-*.msi dist/
+
+        else
+          echo "ERROR: unexpected runner OS: ${RUNNER_OS}"
+          exit 1
+        fi
+
+        cd dist/
+        if [[ "${RUNNER_OS}" == macOS ]]; then
+          ${SHA256SUM_BIN} *.* > "SHA256SUMS.${PLATFORM}.txt"
+        else
+          ${SHA256SUM_BIN} *.* > "SHA256SUMS.${PLATFORM}.${GENERIC_ARCH}.txt"
+        fi
 
     - name: Upload artifacts
       uses: actions/upload-artifact@v4

@@ -1,0 +1,65 @@
+Project Etcher
+Copyright 2026 Balena Ltd.
+
+This product includes software and test data derived from the following
+Apache-2.0 licensed projects by balena.io:
+
+- balenaEtcher       https://github.com/balena-io/etcher
+- etcher-sdk         https://github.com/balena-io-modules/etcher-sdk
+                     (test fixtures in tests/fixtures are copied from
+                     etcher-sdk tests/data at d572e6464cdf1930532a32abbba3b61e340aa5d1)
+
+The native GUI (apps/etcher-cli/assets/gui/) also embeds:
+
+- balenaEtcher's own icon/logo assets, unmodified (image.svg, drive.svg,
+  flash.svg, etcher-logo-light.svg, tgt.svg), Apache-2.0, from the same
+  balenaEtcher repo above.
+- Twelve icons from Font Awesome Free (file.svg, link.svg, copy.svg, gear.svg,
+  circle-question.svg, triangle-exclamation.svg, chevron-right.svg,
+  chevron-down.svg, circle.svg, circle-check.svg, circle-xmark.svg — all
+  "solid" style, `apps/etcher-cli/assets/gui/fontawesome/` — plus
+  `brands/github.svg` from the "brands" set), licensed
+  CC BY 4.0: https://fontawesome.com — Font Awesome Free icons by
+  @fontawesome — https://fontawesome.com/license/free (Icons: CC BY 4.0,
+  Fonts: SIL OFL 1.1, Code: MIT License). **Modified**: each file's root
+  `<svg>` now sets `fill="#ffffff"` (upstream's icons carry no fill at all,
+  relying on the browser's `fill="currentColor"` cascade, which has no
+  equivalent in this renderer) so they can be recolored with egui's
+  `.tint()`; no path geometry was changed. (chevron-right.svg/
+  chevron-down.svg are the "Use Image URL" modal's Authentication
+  expand/collapse toggle; github.svg is the Settings panel's version link.)
+- balenaEtcher's two Funnel variable font files (apps/etcher-cli/assets/gui/fonts/,
+  FunnelSans-VariableFont_wght.ttf, FunnelDisplay-VariableFont_wght.ttf),
+  unmodified, SIL Open Font License 1.1 — full text alongside them
+  (FunnelSans-OFL.txt, FunnelDisplay-OFL.txt).
+
+crates/etcher-usbboot/blobs/ embeds Raspberry Pi/Broadcom firmware binaries
+(bootcode.bin, start4.elf, start_cd.elf, fixup_cd.dat, device-tree blobs,
+config.txt) used to boot a Compute Module over USB into mass-storage mode,
+copied unmodified from balena's node-raspberrypi-usbboot
+(https://github.com/balena-io-modules/node-raspberrypi-usbboot, itself
+"heavily based on" https://github.com/raspberrypi/usbboot, Copyright 2016
+Raspberry Pi Foundation). Two more files (kernel.img, kernel7.img, ~27 MiB
+together) are NOT embedded or vendored in this repository —
+crates/etcher-usbboot/src/fetch.rs downloads them from the same upstream
+repo on first real use, verified by SHA-256; the same license terms below
+apply to them once downloaded and used, even though the bytes themselves
+never ship in this repo or binary. These binaries are NOT Apache-2.0: each
+subdirectory carries its own LICENSE file, both permitting binary-only,
+unmodified redistribution restricted to "developing for, running or using
+a Raspberry Pi device" — narrower than this project's own license. Ship
+the LICENSE file alongside the binaries it covers; do not modify the
+binaries themselves.
+
+- blobs/raspberrypi/LICENSE (Copyright (c) 2006, Broadcom Corporation;
+  Copyright (c) 2015, Raspberry Pi (Trading) Ltd) — upstream ships this
+  file directly alongside these blobs, so this attribution is confirmed.
+- blobs/cm4/LICENSE (Copyright (c) 2019-2026, Raspberry Pi Ltd) — **an
+  unverified inference, not a confirmed fact**: upstream's own cm4/
+  directory ships no license file at all. This crate instead copied in
+  the text from upstream's blobs/rpi5/LICENSE.firmware, reasoning that
+  BCM2711 (2019) fits that license's date range better than the older
+  2006/2015 one — both texts carry the same practical restriction, so
+  this doesn't change what's permitted, but it IS a guess about which
+  copyright notice is the accurate one to reproduce. Confirm with
+  Raspberry Pi/balena before relying on this for anything legal.

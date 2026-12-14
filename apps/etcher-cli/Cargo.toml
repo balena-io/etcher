@@ -1,0 +1,194 @@
+[package]
+name = "etcher-cli"
+description = "Etcher command line: flash and clone disk images"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+homepage.workspace = true
+repository.workspace = true
+# Only `cargo wix` (the Windows `.msi` packaging in
+# `.github/actions/publish/action.yml`) actually reads this; it doesn't
+# inherit from `workspace.package.authors` on its own.
+authors.workspace = true
+
+[[bin]]
+name = "etcher"
+path = "src/main.rs"
+
+[features]
+default = ["tui", "gui", "usbboot"]
+# The interactive terminal UI (bare `etcher`).
+tui = ["dep:ratatui", "dep:windows-sys"]
+# Raspberry Pi usbboot: detecting a Compute Module in USB boot-loader mode
+# and bringing it up as an ordinary drive. On by default, same as `tui`/
+# `gui` — this is core CLI-parity functionality, same reasoning as why it's
+# not behind an opt-in flag. `--no-default-features` still drops it for a
+# build that wants to stay free of the `nusb`/USB dependency entirely.
+usbboot = ["dep:etcher-usbboot"]
+# `etcher gui`: a native egui window replicating Etcher's look — no Etcher
+# code, but (the user's call, 2026-12-08) real Etcher/FontAwesome icon and
+# font assets, see src/gui/mod.rs's module doc and NOTICE. Shares the TUI's
+# helper/elevation/IPC plumbing, including `windows-sys` for its own
+# UAC-elevated helper spawn on Windows (via the shared `elevate` module) —
+# needed even with `tui` off.
+gui = ["dep:eframe", "dep:egui", "dep:egui_extras", "dep:rfd", "dep:windows-sys"]
+
+[dependencies]
+etcher-core.workspace = true
+etcher-drives.workspace = true
+etcher-flash.workspace = true
+etcher-image.workspace = true
+etcher-usbboot = { workspace = true, optional = true }
+clap.workspace = true
+# `default-features = false` + `glow` instead of eframe's own default
+# (which includes `wgpu`): this is a plain static window with no shader
+# work, and `wgpu` alone pulls in `wgpu-core`/`wgpu-hal`/`wgpu-naga-bridge`/
+# `raw-window-metal`/`objc2-metal` — a large share of this crate's own
+# contribution to the workspace's long, duplicate-heavy dependency tree
+# (`cargo tree --duplicates --features gui`; see CLAUDE.md's build-cache
+# note for the rest of that investigation). `glow` (OpenGL) is eframe's
+# other first-class native backend and needs no shader cross-compilation
+# machinery, at the cost of needing a GPU with OpenGL support — true of
+# every realistic target here. The rest of eframe's own `default` list is
+# kept as-is.
+eframe = { version = "0.37", optional = true, default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "links",
+    "system_fonts",
+    "wayland",
+    "web_screen_reader",
+    "x11",
+] }
+egui = { version = "0.37", optional = true }
+# Only for its SVG image loader (`install_image_loaders`, backed by `resvg`):
+# egui itself can't rasterize the real Etcher/FontAwesome SVG assets this
+# embeds without it.
+egui_extras = { version = "0.37", optional = true, default-features = false, features = [
+    "svg",
+] }
+indicatif.workspace = true
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"], optional = true }
+rfd = { version = "0.18", optional = true }
+schemars.workspace = true
+# Update check (apps/etcher-cli/src/update.rs): GitHub's releases API.
+# Already a workspace dependency via etcher-image's own flash-from-URL
+# feature; reused here rather than adding a second HTTP stack.
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Verifying a downloaded update asset against its published SHA256SUMS line
+# (apps/etcher-cli/src/update/apply.rs) — a real cryptographic hash, unlike
+# the xxh3 checksum etcher-flash uses for post-write verification (that one
+# only needs to catch accidental corruption, not a tampered download).
+sha2.workspace = true
+tempfile.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+# GUI visual regression testing, two tiers (see src/gui/snapshot_tests.rs and
+# src/gui/pixel_tests.rs):
+# - `insta` + a hand-written AccessKit tree dump: headless, no GPU/display
+#   needed, runs anywhere `cargo test --features gui` does (confirmed in the
+#   Claude Code sandbox, which has neither) — catches structural regressions
+#   (a widget/label disappearing, wrong enabled state, a moved rect).
+# - `egui_kittest` (with its `wgpu` renderer) for real pixel-diff snapshots:
+#   needs an actual GPU adapter (confirmed absent in that sandbox: "No
+#   adapter found"), so it's CI/manual-before-push only, same honesty rule
+#   as the rest of this crate's hardware-dependent tests.
+# Both are unconditional dev-dependencies, not gated by the `gui` feature:
+# Cargo dev-dependencies can't be marked `optional`, and `#[cfg]`-gating the
+# test module in source doesn't stop Cargo compiling the crate either way
+# (checked empirically) — so a plain `--no-default-features` build's
+# `cargo test` pays a small, fixed compile cost for these even though it
+# never touches the GUI. Accepted deliberately (2026-12-09): the
+# alternative (a separate workspace crate with its own `pub` surface into
+# `App`) is a bigger lift than this warrants yet.
+insta = "1"
+egui_kittest = { version = "0.37", features = ["eframe", "wgpu", "snapshot"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The administrator (UAC) prompt for the elevated flash helper, shared by
+# the terminal UI and the GUI (see apps/etcher-cli/src/elevate.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# --- Linux packaging (`cargo deb` / `cargo generate-rpm`, via the rewritten
+# `.github/actions/publish/action.yml`). Both built with `--features gui`
+# (added to the `tui`-on default), so the one shared binary gets the CLI,
+# the terminal UI, and the native GUI (`etcher gui`, also what a desktop
+# launcher runs — see assets/gui/linux/io.balena.etcher.desktop).
+# `depends`/`requires` cover the GUI's dynamically-loaded (dlopen'd by
+# `winit`/`glutin`, not linked, so `$auto`/`auto-req` can't see them)
+# windowing/GL stack, plus `util-linux` (lsblk, drive listing) and
+# `policykit-1` (provides `pkexec`, the GUI's non-macOS elevation path —
+# see `apps/etcher-cli/src/elevate.rs`). Package name stays `balena-etcher`
+# (not `etcher-cli`), matching the old Electron `.deb`/`.rpm` so an
+# existing install upgrades in place rather than installing alongside it.
+[package.metadata.deb]
+name = "balena-etcher"
+maintainer = "Balena Ltd. <hello@balena.io>"
+copyright = "2016-2026, Balena Ltd"
+section = "utils"
+priority = "optional"
+extended-description = """
+Flash OS images to SD cards and USB drives, and clone drives to image \
+files. Protects against writing to the wrong drive, verifies every byte \
+written, and skips unallocated space in supported image formats."""
+depends = "$auto, util-linux, policykit-1, libgl1, libegl1, libxkbcommon0, libx11-6, libxcursor1, libxrandr2, libxi6, libwayland-client0"
+assets = [
+    ["target/release/etcher", "usr/bin/etcher", "755"],
+    ["../../assets/gui/linux/io.balena.etcher.desktop", "usr/share/applications/io.balena.etcher.desktop", "644"],
+    ["../../assets/iconset/16x16.png", "usr/share/icons/hicolor/16x16/apps/io.balena.etcher.png", "644"],
+    ["../../assets/iconset/32x32.png", "usr/share/icons/hicolor/32x32/apps/io.balena.etcher.png", "644"],
+    ["../../assets/iconset/48x48.png", "usr/share/icons/hicolor/48x48/apps/io.balena.etcher.png", "644"],
+    ["../../assets/iconset/128x128.png", "usr/share/icons/hicolor/128x128/apps/io.balena.etcher.png", "644"],
+    ["../../assets/iconset/256x256.png", "usr/share/icons/hicolor/256x256/apps/io.balena.etcher.png", "644"],
+    ["../../assets/iconset/512x512.png", "usr/share/icons/hicolor/512x512/apps/io.balena.etcher.png", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "balena-etcher"
+summary = "Flash OS images to SD cards and USB drives"
+assets = [
+    { source = "target/release/etcher", dest = "/usr/bin/etcher", mode = "755" },
+    { source = "../../assets/gui/linux/io.balena.etcher.desktop", dest = "/usr/share/applications/io.balena.etcher.desktop", mode = "644" },
+    { source = "../../assets/iconset/16x16.png", dest = "/usr/share/icons/hicolor/16x16/apps/io.balena.etcher.png", mode = "644" },
+    { source = "../../assets/iconset/32x32.png", dest = "/usr/share/icons/hicolor/32x32/apps/io.balena.etcher.png", mode = "644" },
+    { source = "../../assets/iconset/48x48.png", dest = "/usr/share/icons/hicolor/48x48/apps/io.balena.etcher.png", mode = "644" },
+    { source = "../../assets/iconset/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/io.balena.etcher.png", mode = "644" },
+    { source = "../../assets/iconset/256x256.png", dest = "/usr/share/icons/hicolor/256x256/apps/io.balena.etcher.png", mode = "644" },
+    { source = "../../assets/iconset/512x512.png", dest = "/usr/share/icons/hicolor/512x512/apps/io.balena.etcher.png", mode = "644" },
+]
+# cargo-generate-rpm's own `$auto`-equivalent (`auto-req`) only sees ELF
+# `NEEDED` entries, same dlopen blind spot as `cargo deb`'s `$auto`; listed
+# explicitly for the same reason as `depends` above. RPM package names
+# differ from Debian's for some of these.
+[package.metadata.generate-rpm.requires]
+util-linux = "*"
+polkit = "*"
+mesa-libGL = "*"
+mesa-libEGL = "*"
+libxkbcommon = "*"
+libX11 = "*"
+libXcursor = "*"
+libXrandr = "*"
+libXi = "*"
+libwayland-client = "*"
+

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hardened-runtime entitlements for the native Rust `etcher` binary
+  (apps/etcher-cli, built with the gui feature), used by the macOS leg of
+  .github/actions/publish/action.yml. Deliberately NOT the Electron app's
+  own ../../entitlements.mac.plist, which is out of scope here and stays
+  untouched: its `com.apple.security.cs.allow-jit` and
+  `allow-unsigned-executable-memory` keys exist only because V8 needs a JIT
+  (irrelevant to a native Rust binary with no embedded JS engine), and its
+  `com.apple.security.device.usb` / `com.apple.security.files.user-selected.read-only`
+  / `com.apple.security.network.client` keys are App Sandbox entitlements:
+  they do nothing unless `com.apple.security.app-sandbox` is also set, and
+  this app isn't sandboxed (raw disk access and an elevation-free
+  `authopen` broker, see crates/etcher-drives/src/authopen.rs and
+  CLAUDE.md's "Privilege, macOS wired in" note, are incompatible with the
+  App Sandbox anyway). The hardened runtime flag passed to codesign itself
+  doesn't require any entitlement for networking or reading user-selected
+  files; Etcher needs none of the above, so this file is intentionally all
+  but empty: present mainly so `codesign` has an explicit entitlements
+  file to attach, and as a place to add one later if a real need turns up
+  (e.g. this is where `com.apple.security.cs.disable-library-validation`
+  would go if a dynamically-loaded, non-Apple-signed library were ever
+  added).
+-->
+<plist version="1.0">
+  <dict/>
+</plist>

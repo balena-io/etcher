@@ -1,148 +1,96 @@
-Contributing Guide
-==================
+# Contributing Guide
 
-Thanks for your interest in contributing to this project! This document aims to
-serve as a friendly guide for making your first contribution.
+Thanks for your interest in contributing to this project! This document aims to serve as a friendly guide for making your first contribution.
 
-High-level Etcher overview
---------------------------
+## High-level Etcher overview
 
-Make sure you checkout our [ARCHITECTURE.md][ARCHITECTURE] guide, which aims to
-explain how all the pieces fit together.
+Make sure you check out [`architecture.md`][ARCHITECTURE], which explains how all the pieces fit together.
 
-Developing
-----------
+## Developing
 
 ### Prerequisites
 
 #### Common
 
-- [NodeJS](https://nodejs.org) (at least v16.11)
-- [Python 3](https://www.python.org)
-- [jq](https://stedolan.github.io/jq/)
-- [curl](https://curl.haxx.se/)
-- [npm](https://www.npmjs.com/)
+- [Rust](https://rustup.rs), installed via `rustup` (stable; the workspace's minimum supported version is 1.95, pinned in `Cargo.toml`'s `rust-version` — higher than the language itself needs, because the `gui` feature's own dependencies (egui/eframe) require it)
+- The `clippy` and `rustfmt` components: `rustup component add clippy rustfmt`
 
-```sh
-pip install -r requirements.txt
-```
-
-You might need to run this with `sudo` or administrator permissions.
+Everything else — decompression, checksums, USB device access — is a pure-Rust or vendored-C dependency pulled in by Cargo; there's no separate system package to install for them (in particular, no `libusb`/`libudev` development package is needed, unlike the old Node/`libusb`-based tooling).
 
 #### Windows
 
-- [NSIS v2.51](http://nsis.sourceforge.net/Main_Page) (v3.x won't work)
-- Either one of the following:
-  - [Visual C++ 2019 Build Tools](https://visualstudio.microsoft.com/vs/features/cplusplus/) containing standalone compilers, libraries and scripts
-  - The [windows-build-tools](https://github.com/felixrieseberg/windows-build-tools#windows-build-tools) should be installed along with NodeJS
-  - [Visual Studio Community 2019](https://visualstudio.microsoft.com/vs/) (free) (other editions, like Professional and Enterprise, should work too)
-    **NOTE:** Visual Studio doesn't install C++ by default. You have to rerun the
-    setup, select "Modify" and then check `Visual C++ -> Common Tools for Visual
-    C++` (see http://stackoverflow.com/a/31955339)
-- [MinGW](http://www.mingw.org)
-
-You might need to `npm config set msvs_version 2019` for node-gyp to correctly detect
-the version of Visual Studio you're using (in this example VS2019).
-
-The following MinGW packages are required:
-
-- `msys-make`
-- `msys-unzip`
-- `msys-zip`
-- `msys-bash`
-- `msys-coreutils`
+- The MSVC build tools (`link.exe`), via rustup's default `x86_64-pc-windows-msvc` toolchain — installing Rust from [rustup.rs](https://rustup.rs) offers to install these for you if they're missing.
+- To build the `.msi` installer locally (not needed for ordinary development): the [WiX Toolset](https://wixtoolset.org) and `cargo install cargo-wix`.
 
 #### macOS
 
-- [Xcode](https://developer.apple.com/xcode/)
-
-It's not enough to have [Xcode Command Line Tools] installed. Xcode must be installed
-as well.
+- The Xcode Command Line Tools (`xcode-select --install`). A full Xcode install is not required.
 
 #### Linux
 
-- `libudev-dev` for libusb (for example install with `sudo apt install libudev-dev`, or on fedora `systemd-devel` contains the required package)
+- A C toolchain (`gcc`/`clang`) and `pkg-config` — usually already present, or installed with your distribution's "build essentials" group (e.g. `sudo apt install build-essential pkg-config`).
+- To build with the `gui` feature (on by default): nothing extra at compile time — `winit`/`glutin` `dlopen` their windowing/GL libraries (X11, Wayland, GL/EGL) at runtime rather than linking them, so there's no `-dev` package to install just to build. You do need those libraries installed to actually _run_ a GUI build; see `apps/etcher-cli/Cargo.toml`'s packaging metadata for the exact runtime package list (`libgl1`, `libegl1`, `libxkbcommon0`, `libx11-6`, `libxcursor1`, `libxrandr2`, `libxi6`, `libwayland-client0`, plus `util-linux` for drive listing and `policykit-1` for `pkexec`).
 
 ### Cloning the project
 
 ```sh
-git clone --recursive https://github.com/balena-io/etcher
+git clone https://github.com/balena-io/etcher
 cd etcher
 ```
 
 ### Running the application
 
-#### GUI
-
 ```sh
-# Build and start application
-npm start
+# The CLI: flash or clone a drive
+cargo run -- flash <image> --to <device>
+cargo run -- clone --from <device> --to <file>
+
+# The interactive terminal UI (opens by default when etcher is run with no
+# subcommand in a real terminal)
+cargo run
+
+# The native GUI, replicating Etcher's look
+cargo run --features gui -- gui
 ```
 
-Testing
--------
-
-To run the test suite, run the following command:
+A release build of the full binary (every front end) is:
 
 ```sh
-npm test
+cargo build --release
 ```
 
-Given the nature of this application, not everything can be unit tested. For
-example:
-
-- The writing operating on real raw devices.
-- Platform inconsistencies.
-- Style changes.
-- Artwork.
-
-We encourage our contributors to test the application on as many operating
-systems as they can before sending a pull request.
-
-*The test suite is run automatically by CI servers when you send a pull
-request.*
-
-We make use of [EditorConfig] to communicate indentation, line endings and
-other text editing default. We encourage you to install the relevant plugin in
-your text editor of choice to avoid having to fix any issues during the review
-process.
-
-Updating a dependency
----------------------
-
-- Install new version of dependency using npm
-- Commit *both* `package.json` and `npm-shrinkwrap.json`.
-
-Diffing Binaries
-----------------
-
-Binary files are tagged as "binary" in the `.gitattributes` file, but also have
-a `diff=hex` tag, which allows you to see hexdump-style diffs for binaries,
-if you add the following to either your global or repository-local git config:
+## Testing
 
 ```sh
-$ git config diff.hex.textconv hexdump
-$ git config diff.hex.binary true
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test
 ```
 
-And global, respectively:
+Given the nature of this application, not everything can be unit or integration tested from a developer's own machine. In particular:
 
-```sh
-$ git config --global diff.hex.textconv hexdump
-$ git config --global diff.hex.binary true
-```
+- Writing to a real raw disk or USB stick.
+- Platform-specific privilege escalation (`authopen` on macOS, `sudo`/`pkexec` on Linux, UAC on Windows).
+- GUI visual regressions that need a real GPU to render and diff (`scripts/update-gui-snapshots.sh` regenerates those snapshots; run it from a real desktop, and review every `.new.png` against a real Etcher screenshot before accepting it).
 
-If you don't have `hexdump` available on your platform,
-you can try [hxd], which is also a bit faster.
+`scripts/container-checks/` runs fmt, clippy (with and without the terminal UI), the test suite, and a Windows cross-build/clippy check inside a throwaway `rust:1-bookworm` Docker container, without needing a Linux or Windows machine — see that folder's `README.md`. `e2e.sh` in the same folder additionally flashes and clones a real (loop-device-backed) drive, and needs `--privileged`.
 
-Commit Guidelines
------------------
+We encourage contributors to exercise the application on as many real operating systems as they can before sending a pull request, especially anything touching drive access or privilege escalation.
 
-See [COMMIT-GUIDELINES.md][COMMIT-GUIDELINES] for a thorough guide on how to
-write commit messages.
+_The test suite and clippy/fmt checks run automatically on pull requests via Flowzone._
 
-Sending a pull request
-----------------------
+We make use of [EditorConfig] to communicate indentation, line endings and other text editing defaults. We encourage you to install the relevant plugin in your text editor of choice to avoid having to fix any issues during the review process.
+
+## Updating a dependency
+
+- Update the version in the relevant crate's `Cargo.toml` (or `[workspace.dependencies]` in the root `Cargo.toml` for a shared one).
+- Run `cargo update -p <crate>` (or `cargo update` for everything) and commit the resulting `Cargo.lock` alongside the `Cargo.toml` change.
+
+## Commit Guidelines
+
+See [COMMIT-GUIDELINES.md][COMMIT-GUIDELINES] for a thorough guide on how to write commit messages.
+
+## Sending a pull request
 
 When sending a pull request, consider the following guidelines:
 
@@ -150,14 +98,11 @@ When sending a pull request, consider the following guidelines:
 
 - If applies, write more descriptive information in the commit body.
 
-- Mention the operating systems with the corresponding versions in which you
-tested your changes.
+- Mention the operating systems with the corresponding versions in which you tested your changes.
 
-- If your change affects the visuals of the application, consider attaching a
-screenshot.
+- If your change affects the visuals of the application, consider attaching a screenshot, and regenerate the GUI's pixel snapshots if it's a GUI change.
 
-- Refer to the issue/s your pull request fixes, so they're closed automatically
-when your pull request is merged.
+- Refer to the issue/s your pull request fixes, so they're closed automatically when your pull request is merged.
 
 - Write a descriptive pull request title.
 
@@ -165,20 +110,16 @@ when your pull request is merged.
 
 Before your pull request can be merged, the following conditions must hold:
 
-- The linter doesn't throw any warning.
+- `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` pass with no warnings.
 
-- All the tests pass.
+- `cargo test` passes.
 
 - The coding style aligns with the project's convention.
 
-- Your changes are confirmed to be working in recent versions of the operating
-systems we support.
+- Your changes are confirmed to be working in recent versions of the operating systems we support.
 
 Don't hesitate to get in touch if you have any questions or need any help!
 
-[ARCHITECTURE]: https://github.com/balena-io/etcher/blob/master/docs/ARCHITECTURE.md
-[COMMIT-GUIDELINES]: https://github.com/balena-io/etcher/blob/master/docs/COMMIT-GUIDELINES.md
+[ARCHITECTURE]: architecture.md
+[COMMIT-GUIDELINES]: COMMIT-GUIDELINES.md
 [EditorConfig]: http://editorconfig.org
-[shrinkwrap]: https://docs.npmjs.com/cli/shrinkwrap
-[hxd]: https://github.com/jhermsmeier/hxd
-[Xcode Command Line Tools]: https://developer.apple.com/library/content/technotes/tn2339/_index.html

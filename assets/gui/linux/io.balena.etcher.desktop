@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Etcher
+GenericName=USB Writer
+Comment=Flash OS images to SD cards and USB drives
+Exec=etcher gui
+TryExec=etcher
+Icon=io.balena.etcher
+Terminal=false
+Categories=Utility;
+StartupWMClass=Etcher

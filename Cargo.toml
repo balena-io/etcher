@@ -1,0 +1,61 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/etcher-core",
+    "crates/etcher-image",
+    "crates/etcher-flash",
+    "crates/etcher-drives",
+    "crates/etcher-usbboot",
+    "apps/etcher-cli",
+]
+
+[workspace.package]
+version = "2.1.12"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Balena Ltd. <hello@balena.io>"]
+homepage = "https://etcher.io"
+repository = "https://github.com/balena-io/etcher"
+# let-chains (`if let … && let …`) need 1.88, but the `gui` feature's own
+# deps (egui/eframe 0.37, rfd 0.18) need newer rustc still; 1.95 is the
+# actual floor across the whole workspace with `--all-features` (what
+# Flowzone's Rust job builds/tests/lints with).
+rust-version = "1.95"
+# This is an application's own internal crates, not a library meant for
+# crates.io — Flowzone's Rust job runs `cargo publish --workspace`
+# whenever CARGO_REGISTRY_TOKEN is set (inherited org-wide via
+# `secrets: inherit` in flowzone.yml), unless a crate opts out.
+publish = false
+
+[workspace.dependencies]
+etcher-core = { path = "crates/etcher-core" }
+etcher-image = { path = "crates/etcher-image" }
+etcher-flash = { path = "crates/etcher-flash" }
+etcher-drives = { path = "crates/etcher-drives" }
+etcher-usbboot = { path = "crates/etcher-usbboot" }
+
+bzip2 = "0.6"
+clap = { version = "4.6", features = ["derive"] }
+crossbeam-channel = "0.5"
+flate2 = "1.1"
+indicatif = "0.18"
+liblzma = { version = "0.4", features = ["static"] }
+quick-xml = "0.42"
+schemars = "1.2"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+zip = { version = "9", default-features = false }
+zstd = "0.14"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

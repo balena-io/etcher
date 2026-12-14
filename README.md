@@ -2,14 +2,11 @@
 
 > Flash OS images to SD cards & USB drives, safely and easily.
 
-Etcher is a powerful OS image flasher built with web technologies to ensure
-flashing an SDCard or USB drive is a pleasant and safe experience. It protects
-you from accidentally writing to your hard-drives, ensures every byte of data
-was written correctly, and much more. It can also directly flash Raspberry Pi devices that support [USB device boot mode](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#usb-device-boot-mode).
+Etcher is a powerful OS image flasher built in rust to ensure
+flashing an SDCard or USB drive is a pleasant and safe experience. It protects you from accidentally writing to your hard-drives, ensures every byte of data was written correctly, and much more. It can also directly flash Raspberry Pi devices that support [USB device boot mode](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#usb-device-boot-mode).
 
 [![Current Release](https://img.shields.io/github/release/balena-io/etcher.svg?style=flat-square)](https://balena.io/etcher)
 [![License](https://img.shields.io/github/license/balena-io/etcher.svg?style=flat-square)](https://github.com/balena-io/etcher/blob/master/LICENSE)
-[![Balena.io Forums](https://img.shields.io/discourse/https/forums.balena.io/topics.svg?style=flat-square&label=balena.io%20forums)](https://forums.balena.io/c/etcher)
 
 ---
 
@@ -19,7 +16,7 @@ was written correctly, and much more. It can also directly flash Raspberry Pi de
 
 - Linux; most distros; Intel 64-bit.
 - Windows 10 and later; Intel 64-bit.
-- macOS 10.13 (High Sierra) and later; both Intel and Apple Silicon.
+- macOS 11 (Big Sur) and later; both Intel and Apple Silicon.
 
 ## Installers
 
@@ -34,15 +31,15 @@ Package for Debian and Ubuntu can be downloaded from the [Github release page](h
 
 ##### Install .deb file using apt
 
-   ```sh
-      sudo apt install ./balena-etcher_******_amd64.deb
-   ```
+```sh
+   sudo apt install ./balena-etcher_******_amd64.deb
+```
 
 ##### Uninstall
 
-   ```sh
-      sudo apt remove balena-etcher
-   ```
+```sh
+   sudo apt remove balena-etcher
+```
 
 #### Redhat (RHEL) and Fedora-based Package Repository (GNU/Linux x86/x64)
 
@@ -86,8 +83,7 @@ winget uninstall balenaEtcher
 
 #### Chocolatey (Windows)
 
-This package is maintained by [@majkinetor](https://github.com/majkinetor), and
-is kept up to date automatically.
+This package is maintained by [@majkinetor](https://github.com/majkinetor), and is kept up to date automatically.
 
 ```sh
 choco install etcher
@@ -101,20 +97,15 @@ choco uninstall etcher
 
 ## Support
 
-If you're having any problem, please [raise an issue][newissue] on GitHub, and
-the balena.io team will be happy to help.
+If you're having any problem, please [raise an issue][newissue] on GitHub for the community and balena.io team to help.
 
 ## License
 
-Etcher is free software and may be redistributed under the terms specified in
-the [license].
+Etcher is free software and may be redistributed under the terms specified in the [license].
 
 [etcher]: https://balena.io/etcher
-[electron]: https://electronjs.org/
-[electron-supported-platforms]: https://electronjs.org/docs/tutorial/support#supported-platforms
 [support]: https://github.com/balena-io/etcher/blob/master/docs/SUPPORT.md
 [contributing]: https://github.com/balena-io/etcher/blob/master/docs/CONTRIBUTING.md
 [user-documentation]: https://github.com/balena-io/etcher/blob/master/docs/USER-DOCUMENTATION.md
-[milestones]: https://github.com/balena-io/etcher/milestones
 [newissue]: https://github.com/balena-io/etcher/issues/new
 [license]: https://github.com/balena-io/etcher/blob/master/LICENSE

@@ -1,6 +1,20 @@
 ---
-name: test release
+name: test etcher natively on each OS
 # https://github.com/product-os/flowzone/tree/master/.github/actions
+#
+# Added (2026-12-14) to restore native per-OS coverage. Flowzone's own
+# "Is rust" detection (a root Cargo.toml) already runs fmt/clippy/test, but
+# only by cross-compiling to Linux targets via `cross` — it never touches
+# a real macOS or Windows host, so macos.rs/windows.rs/authopen.rs (all
+# `cfg`-gated to their own OS) had zero CI coverage, and apps/etcher-cli's
+# own CLI integration tests (which spawn the compiled `etcher` binary as a
+# subprocess) can't run under that job's QEMU emulation either. This action
+# is invoked once per OS in `flowzone.yml`'s `custom_test_matrix`
+# (ubuntu-22.04, windows-2022, macos-latest-xlarge) — the same three OSes
+# `.github/actions/publish/action.yml` builds releases for — and does the
+# same fmt/clippy/test, natively, on each. Flowzone's `custom_test` job
+# already checks out the versioned commit before invoking this action, so
+# there's no checkout step here either.
 inputs:
   json:
     description: 'JSON stringified object containing all the inputs from the calling workflow'
@@ -8,118 +22,43 @@ inputs:
   secrets:
     description: 'JSON stringified object containing all the secrets from the calling workflow'
     required: true
-
-  # --- custom environment
-  NODE_VERSION:
-    type: string
-    default: '24'
-  VERBOSE:
-    type: string
-    default: 'true'
+  variables:
+    description: 'JSON stringified object containing all the variables from the calling workflow'
+    required: false
 
 runs:
   # https://docs.github.com/en/actions/creating-actions/creating-a-composite-action
   using: 'composite'
   steps:
-    # https://github.com/actions/setup-node#caching-global-packages-data
-    - name: Setup Node.js
-      uses: actions/setup-node@v3
+    # Pinned to the same commit Flowzone's own "Test rust" job uses for
+    # this action, so it's already vetted by that project. `components`
+    # (not a separate `rustup component add` step) gets clippy/rustfmt
+    # whether or not the runner's default toolchain already has them.
+    - name: Set up Rust toolchain
+      uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
       with:
-        node-version: ${{ inputs.NODE_VERSION }}
-        cache: npm
+        toolchain: stable
+        components: clippy, rustfmt
 
-    - name: Install host dependencies
-      if: runner.os == 'Linux'
+    # The `gui` feature needs no Linux -dev packages to *build* — see
+    # docs/CONTRIBUTING.md: winit/glutin dlopen their windowing/GL libs at
+    # runtime rather than linking them. Nothing to install here beyond
+    # what ubuntu-22.04 already ships (a C toolchain, pkg-config).
+
+    - name: Check formatting
       shell: bash
-      run: |
-        sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libudev-dev
-        cat < package.json | jq -r '.hostDependencies[][]' - | \
-          xargs -L1 echo | sed 's/|//g' | xargs -L1 \
-          sudo apt-get --ignore-missing install || true
+      run: cargo fmt --check
 
-    - name: Install host dependencies
-      if: runner.os == 'macOS'
-      # FIXME: Python 3.12 dropped distutils that node-gyp depends upon.
-      # This is a temporary workaround to make the job use Python 3.11 until
-      # we update to npm 10+.
-      uses: actions/setup-python@d27e3f3d7c64b4bbf8e4abfb9b63b83e846e0435 # v4
-      with:
-        python-version: '3.11'
-
-    # pkg-fetch has a prebuilt base binary for the sidecar's pinned Node.js
-    # version, so it's downloaded rather than built from source; cache it to
-    # avoid re-downloading on every run
-    - name: Cache pkg base binaries
-      uses: actions/cache@v4
-      with:
-        path: ~/.pkg-cache
-        key: pkg-cache-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.json') }}
-        restore-keys: pkg-cache-prebuilt-${{ runner.os }}-${{ runner.arch }}
-
-    - name: Test release
+    - name: Lint with clippy
       shell: bash
-      run: |
-        ## FIXME: causes issues with `xxhash` which tries to load a debug build which doens't exist and cannot be compiled
-        # if [[ '${{ inputs.VERBOSE }}' =~ on|On|Yes|yes|true|True ]]; then
-        #   export DEBUG='electron-forge:*,sidecar'
-        # fi
+      run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-        # run install scripts one at a time: parallel node-gyp builds racing to
-        # download the same Node.js headers fail on Windows
-        if [[ "$RUNNER_OS" == "Windows" ]]; then
-          export npm_config_foreground_scripts=true
-        fi
-
-        npm ci
-
-        # as the shrinkwrap might have been done on mac/linux, this is ensure the package is there for windows
-        if [[ "$RUNNER_OS" == "Windows" ]]; then
-          npm i -D winusb-driver-generator
-
-        fi
-
-        npm run lint
-
-        npm run package
-
-        # etcher-util must start reliably: an earlier, locally-built Node.js
-        # base binary once crashed intermittently while pkg unpacked its
-        # native addons, and the GUI tests didn't notice. Keep this smoke
-        # test as a safety net now that the base binary comes prebuilt from
-        # pkg-fetch. Run it on a stock Ubuntu 22.04 with an empty pkg cache
-        # each time.
-        if [[ "$RUNNER_OS" == "Linux" ]]; then
-          objdump -T out/sidecar/bin/x64/etcher-util | grep -oE 'GLIBC(XX)?_[0-9.]+' | sort -uV | tail -n 3
-          for i in 1 2 3 4 5; do
-            docker run --rm -v "$PWD/out/sidecar/bin/x64/etcher-util:/etcher-util:ro" ubuntu:22.04 \
-              timeout 60 /etcher-util > etcher-util.log 2>&1 || true
-            if ! grep -q 'waiting for connection' etcher-util.log; then
-              echo "etcher-util failed to start (attempt $i)"
-              tail -n 5 etcher-util.log
-              exit 1
-            fi
-          done
-          rm etcher-util.log
-        fi
-        npm run wdio # test stage, note that it requires the package to be done first
-
-      env:
-        # https://www.electronjs.org/docs/latest/api/environment-variables
-        ELECTRON_NO_ATTACH_CONSOLE: 'true'
-
-    - name: Compress custom source
-      if: runner.os != 'Windows'
+    # --locked (not --release): this mirrors Flowzone's own "Test rust"
+    # job, which tests a dev build too — the point here is coverage of
+    # OS-specific code paths, not producing an artifact (that's
+    # .github/actions/publish's job). Ignored tests (real-drive e2e, GPU
+    # pixel-snapshot tests) are skipped by default, same as everywhere
+    # else in this project.
+    - name: Run tests
       shell: bash
-      run: tar -acf ${{ runner.temp }}/custom.tgz .
-
-    - name: Compress custom source
-      if: runner.os == 'Windows'
-      shell: pwsh
-      run: C:\"Program Files"\Git\usr\bin\tar.exe --force-local -acf ${{ runner.temp }}\custom.tgz .
-
-    - name: Upload custom artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: custom-${{ github.event.pull_request.head.sha || github.event.head_commit.id }}-${{ runner.os }}-${{ runner.arch }}
-        path: ${{ runner.temp }}/custom.tgz
-        retention-days: 1
+      run: cargo test --workspace --all-features --locked

@@ -9,6 +9,9 @@ jobs:
       - uses: vedantmgoyal2009/winget-releaser@v2
         with:
           identifier: Balena.Etcher
-          # matches something like "Etcher-2.1.10.Setup.exe"
-          installers-regex: 'Etcher-[\d.-]+\.Setup.exe$'
+          # matches something like "Etcher-2.1.12-x64.msi" (the Rust
+          # rewrite's cargo-wix-built installer; the old Squirrel
+          # "Etcher-2.1.10.Setup.exe" naming is gone, see
+          # .github/actions/publish/action.yml)
+          installers-regex: 'Etcher-[\d.]+-x64\.msi$'
           token: ${{ secrets.WINGET_PAT }}

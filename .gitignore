@@ -121,3 +121,15 @@ secrets/WINDOWS_SIGNING.pfx
 #local development
 .yalc
 yalc.lock
+
+# Rust workspace (apps/etcher-cli, crates/)
+/target
+
+# GUI visual regression testing (apps/etcher-cli/src/gui/{snapshot,pixel}_tests.rs):
+# insta's own pending-review files, and egui_kittest's pixel-diff output.
+*.snap.new
+*.new.png
+*.diff.png
+*.old.png
+# Local Claude Code project instructions (not shared via git)
+/CLAUDE.md
