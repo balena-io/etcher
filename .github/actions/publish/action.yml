@@ -209,12 +209,17 @@ runs:
       shell: bash
       run: |
         cargo install cargo-wix --locked
-        # --no-build: reuse the binary already built with --features gui
-        # above. Without it, cargo-wix runs its own plain `cargo build
-        # --release` first, which would silently overwrite it with a
-        # default-features (no GUI) binary.
-        cargo wix -p etcher-cli --no-build --nocapture --install-version "${VERSION}" \
-          --output "target/wix/Etcher-${VERSION}-x64.msi"
+        # cargo-wix's stock template (apps/etcher-cli/wix/main.wxs) refers to
+        # `wix\License.rtf` expecting the WiX toolset to run with the crate
+        # directory as its working directory — true when you `cd` into a
+        # crate and run `cargo wix` with no args, but not when invoked with
+        # `-p` from the workspace root as we did here, which left `light.exe`
+        # looking for `wix\License.rtf` relative to the repo root instead and
+        # failing with "the system cannot find the file". `cd` into the
+        # crate so that assumption holds, same as a plain local `cargo wix`.
+        ( cd apps/etcher-cli && \
+          cargo wix --no-build --nocapture --install-version "${VERSION}" \
+            --output "../../target/wix/Etcher-${VERSION}-x64.msi" )
       env:
         VERSION: ${{ steps.version.outputs.version }}
 
@@ -257,6 +262,14 @@ runs:
         CERTIFICATE_P12=certificate.p12
 
         echo "$CERTIFICATE_P12_B64" | base64 --decode > "$CERTIFICATE_P12"
+        # Diagnostic only, never the secret itself: a real .p12 is a binary
+        # PKCS12 structure a few KB in size. If this comes out empty, tiny,
+        # or not recognised as PKCS12 at all, the secret or its decode is the
+        # problem rather than `security import`'s password check.
+        echo "decoded .p12 size: $(wc -c < "$CERTIFICATE_P12") bytes"
+        openssl asn1parse -inform DER -in "$CERTIFICATE_P12" -noout \
+          && echo "decoded .p12 parses as valid DER/ASN.1" \
+          || echo "::warning::decoded .p12 does NOT parse as valid DER/ASN.1 — decode is corrupt"
 
         security create-keychain -p actions $KEY_CHAIN
         security default-keychain -s $KEY_CHAIN
