@@ -1,5 +1,6 @@
 ---
 name: package and publish GitHub (draft) release
+description: "Packages and publishes a GitHub (draft) release for the etcher project"
 # https://github.com/product-os/flowzone/tree/master/.github/actions
 #
 # Rewritten (2026-12-11) for the Rust rewrite: a single `etcher` binary
@@ -14,18 +15,18 @@ name: package and publish GitHub (draft) release
 # these steps run.
 inputs:
   json:
-    description: 'JSON stringified object containing all the inputs from the calling workflow'
+    description: "JSON stringified object containing all the inputs from the calling workflow"
     required: true
   secrets:
-    description: 'JSON stringified object containing all the secrets from the calling workflow'
+    description: "JSON stringified object containing all the secrets from the calling workflow"
     required: true
   variables:
-    description: 'JSON stringified object containing all the variables from the calling workflow'
+    description: "JSON stringified object containing all the variables from the calling workflow"
     required: false
 
 runs:
   # https://docs.github.com/en/actions/creating-actions/creating-a-composite-action
-  using: 'composite'
+  using: "composite"
   steps:
     - name: Determine application version and host arch
       id: version
@@ -263,6 +264,12 @@ runs:
       run: |
         KEY_CHAIN=build.keychain
         CERTIFICATE_P12=certificate.p12
+        # A trailing newline on the stored secret (common when a password is
+        # copy-pasted from a terminal) would otherwise become part of the
+        # password we pass to `security import`, below, and the real file
+        # already proved byte-correct (see the DER/ASN.1 check below) rules
+        # out the .p12 itself as the problem.
+        CERTIFICATE_PASSWORD="$(printf '%s' "$CERTIFICATE_PASSWORD" | tr -d '\r\n')"
 
         echo "$CERTIFICATE_P12_B64" | base64 --decode > "$CERTIFICATE_P12"
         # Diagnostic only, never the secret itself: a real .p12 is a binary
