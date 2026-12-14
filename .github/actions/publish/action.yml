@@ -232,32 +232,40 @@ runs:
       run: |
         KEY_CHAIN=build.keychain
         CERTIFICATE_P12=certificate.p12
-        # A trailing newline on the stored secret (common when a password is
-        # copy-pasted from a terminal) would otherwise become part of the
-        # password we pass to `security import`, below, and the real file
-        # already proved byte-correct (see the DER/ASN.1 check below) rules
-        # out the .p12 itself as the problem.
-        CERTIFICATE_PASSWORD="$(printf '%s' "$CERTIFICATE_PASSWORD" | tr -d '\r\n')"
 
-        echo "$CERTIFICATE_P12_B64" | base64 --decode > "$CERTIFICATE_P12"
-        # Diagnostic only, never the secret itself: a real .p12 is a binary
-        # PKCS12 structure a few KB in size. If this comes out empty, tiny,
-        # or not recognised as PKCS12 at all, the secret or its decode is the
-        # problem rather than `security import`'s password check.
+        # Matching master's exact (unquoted) form here: a prior quoted
+        # version plus an explicit CR/LF trim both still failed identically,
+        # so neither quoting nor a trailing newline was it — this restores
+        # master's literal commands, byte for byte, as the next data point.
+        echo $CERTIFICATE_P12_B64 | base64 --decode > $CERTIFICATE_P12
+
+        # Diagnostics only, never the secret itself.
+        echo "decoded .p12 sha256: $(shasum -a 256 "$CERTIFICATE_P12" | cut -d' ' -f1)"
         echo "decoded .p12 size: $(wc -c < "$CERTIFICATE_P12") bytes"
         openssl asn1parse -inform DER -in "$CERTIFICATE_P12" -noout \
           && echo "decoded .p12 parses as valid DER/ASN.1" \
           || echo "::warning::decoded .p12 does NOT parse as valid DER/ASN.1 — decode is corrupt"
+        [[ "$CERTIFICATE_PASSWORD" =~ ^[[:space:]] ]] && echo "pw: leading whitespace"
+        [[ "$CERTIFICATE_PASSWORD" =~ [[:space:]]$ ]] && echo "pw: trailing whitespace"
+        [[ "$CERTIFICATE_PASSWORD" =~ [^[:space:]][[:space:]]+[^[:space:]] ]] && echo "pw: internal whitespace"
+        echo "pw length: ${#CERTIFICATE_PASSWORD}"
+        # Does the password work at all against this exact file, independent
+        # of `security`'s own keychain/import machinery?
+        openssl pkcs12 -in "$CERTIFICATE_P12" -noout -passin env:CERTIFICATE_PASSWORD \
+          && echo "openssl: password verifies this .p12" \
+          || (openssl pkcs12 -legacy -in "$CERTIFICATE_P12" -noout -passin env:CERTIFICATE_PASSWORD \
+                && echo "openssl -legacy: password verifies this .p12" \
+                || echo "::warning::openssl rejects this password for this .p12 too — not a security-import-only issue")
 
         security create-keychain -p actions $KEY_CHAIN
         security default-keychain -s $KEY_CHAIN
         security unlock-keychain -p actions $KEY_CHAIN
+
+        security import $CERTIFICATE_P12 -k $KEY_CHAIN -P $CERTIFICATE_PASSWORD -T /usr/bin/codesign
         # Keeps the keychain unlocked through the notarization wait below
         # (`--wait` can take several minutes), instead of the default
         # (relock after ~5 minutes of inactivity).
         security set-keychain-settings -lut 7200 $KEY_CHAIN
-
-        security import "$CERTIFICATE_P12" -k $KEY_CHAIN -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
         security set-key-partition-list -S apple-tool:,apple: -s -k actions $KEY_CHAIN
 
         rm -f "$CERTIFICATE_P12"
