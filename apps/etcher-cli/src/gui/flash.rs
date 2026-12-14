@@ -11,10 +11,11 @@
 //! authorization prompt is on screen.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use etcher_core::{EtcherError, Event};
 use etcher_drives::ImageRequirements;
-use etcher_image::SourceMetadata;
+use etcher_image::{DownloadState, SourceMetadata};
 
 use super::Msg;
 
@@ -25,11 +26,18 @@ use super::Msg;
 /// any of that arrives only as `Msg::Flash(Event::Failed { .. })`, same as
 /// a failure the helper itself reports — callers don't need to tell the
 /// two apart.
+///
+/// `download`, when the selected image is still a streaming URL download in
+/// progress, is a cheap `(Arc<DownloadState>, u64)` snapshot (not the
+/// `StreamingDownload` itself — `App` keeps that alive on its own side, so a
+/// retry after a failed/cancelled flash can reuse the same still-running
+/// download) — see `flash_client::Request::download`.
 pub fn begin(
     path: PathBuf,
     metadata: SourceMetadata,
     devices: Vec<String>,
     allow_system: bool,
+    download: Option<(Arc<DownloadState>, u64)>,
     tx: std::sync::mpsc::Sender<Msg>,
 ) {
     std::thread::spawn(move || {
@@ -62,6 +70,7 @@ pub fn begin(
                 image,
                 devices,
                 allow_system,
+                download,
             };
             let connected_tx = tx.clone();
             let event_tx = tx.clone();

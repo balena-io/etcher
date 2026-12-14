@@ -71,6 +71,16 @@ impl DownloadState {
         self.changed.notify_all();
     }
 
+    /// Non-blocking: has the download reached a terminal state yet
+    /// (success, error, or cancellation)? For a caller that wants to show
+    /// an in-progress download UI (a spinner, a Cancel button) until the
+    /// download has actually finished, not just until enough of it has
+    /// arrived to read metadata from.
+    pub fn is_finished(&self) -> bool {
+        let progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+        progress.outcome.is_some()
+    }
+
     /// Blocks until more than `position` bytes have been written, or the
     /// download has reached a terminal state. Returns the bytes confirmed
     /// written and, if finished, the outcome.

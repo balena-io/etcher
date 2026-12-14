@@ -237,7 +237,7 @@ impl Image {
         candidates.truncate(MAX_CANDIDATES);
 
         let read_err = |e: io::Error| EtcherError::io("reading the image's boot partition", e);
-        if !self.metadata().is_compressed {
+        if !self.metadata().is_compressed && !self.is_growing() {
             let file = std::fs::File::open(self.path())
                 .map_err(|e| EtcherError::io(format!("opening {}", self.path().display()), e))?;
             for p in candidates {
@@ -249,7 +249,12 @@ impl Image {
             return Ok(None);
         }
 
-        // Compressed: stream forward, holding one candidate partition in memory at a time.
+        // Compressed, or a growing (possibly still-incomplete) download:
+        // stream forward through `self.reader()` instead of seeking straight
+        // into the backing file, holding one candidate partition in memory
+        // at a time. For a growing raw image this blocks (via
+        // `GrowingReader`) until each partition's own bytes have actually
+        // arrived, rather than reading whatever happens to be on disk so far.
         let mut stream = self.reader()?;
         let mut position = 0u64;
         for p in candidates {

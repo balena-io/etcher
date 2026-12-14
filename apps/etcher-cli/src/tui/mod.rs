@@ -42,7 +42,7 @@ pub enum Msg {
     /// download can't clobber a newer pick.
     ImageDownloaded {
         generation: u64,
-        result: Box<Result<(tempfile::TempDir, PathBuf, SourceMetadata)>>,
+        result: Box<Result<(etcher_image::StreamingDownload, SourceMetadata)>>,
     },
     BalenaRead {
         path: PathBuf,

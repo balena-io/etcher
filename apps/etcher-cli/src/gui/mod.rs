@@ -138,6 +138,7 @@ mod clone;
 mod flash;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -242,7 +243,7 @@ enum Msg {
     /// download can't clobber a newer pick.
     ImageDownloaded {
         generation: u64,
-        result: Box<Result<(tempfile::TempDir, PathBuf, SourceMetadata)>>,
+        result: Box<Result<(etcher_image::StreamingDownload, SourceMetadata)>>,
     },
     Drives(Result<Vec<Drive>>),
     Flash(Event),
@@ -403,10 +404,16 @@ pub struct App {
     tx: mpsc::Sender<Msg>,
     rx: mpsc::Receiver<Msg>,
     image: Option<SelectedImage>,
-    /// Keeps a downloaded image's temp file alive for as long as `image`
-    /// points at it; `None` for a plain local file. Dropping this (a new
-    /// pick, or quitting) deletes the file.
-    image_temp: Option<tempfile::TempDir>,
+    /// Keeps a downloaded image's temp file (and, while it's still
+    /// streaming in, its background download thread) alive for as long as
+    /// `image` points at it; `None` for a plain local file. Dropping this (a
+    /// new pick, or quitting) deletes the file and, if the download hasn't
+    /// finished yet, cancels it. Never moved out of here: `begin_flash` only
+    /// copies a cheap `(Arc<DownloadState>, u64)` snapshot into the flash
+    /// request (see `flash_client::Request::download`), so a retry after a
+    /// failed/cancelled flash (same image, still downloading) can reuse the
+    /// same still-running download instead of finding it already gone.
+    image_temp: Option<etcher_image::StreamingDownload>,
     image_error: Option<String>,
     reading: Option<PathBuf>,
     /// A URL download in flight: `(generation, url)`. The generation lets a
@@ -418,8 +425,11 @@ pub struct App {
     /// as a flash does. An earlier version of `open_image_url` created a
     /// `CancelToken` only *inside* the spawned thread, with no clone kept
     /// anywhere the UI could reach — so there was never actually a way to
-    /// cancel one, despite `fetch_to_temp` already accepting (and
-    /// respecting) a token.
+    /// cancel one, despite `fetch_streaming` already accepting (and
+    /// respecting) a token. Separate from `image_temp`'s own `cancel()`
+    /// (added when flash-cancel started also needing to unblock a growing
+    /// read): this one is only ever set up front, before `image_temp`
+    /// exists, and cleared once the download's metadata arrives.
     download_cancel: Option<CancelToken>,
     drives: Option<Result<Vec<Drive>>>,
     assessed: Vec<AssessedDrive>,
@@ -574,10 +584,13 @@ impl App {
         }
     }
 
-    /// Downloads a `http(s)://` URL (or an `etcher://` link already
-    /// unwrapped to one) to a temp file in the background, then opens it
-    /// exactly like a local pick. Flashing later re-reads this same temp
-    /// file; see `image_temp`'s doc for when it's cleaned up.
+    /// Starts a `http(s)://` URL (or an `etcher://` link already unwrapped
+    /// to one) downloading in the background, then opens it exactly like a
+    /// local pick as soon as enough of it has arrived to read metadata from
+    /// — not waiting for the whole thing, via `fetch_streaming`/
+    /// `Image::open_growing` (the same pipelining the CLI's `etcher flash
+    /// <url>` already does). The download keeps running afterward: see
+    /// `image_temp`'s doc for how flashing picks it back up.
     fn open_image_url(&mut self, url: String) {
         self.image_error = None;
         self.download_generation += 1;
@@ -587,10 +600,16 @@ impl App {
         self.download_cancel = Some(cancel.clone());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let result = etcher_image::fetch_to_temp(&url, &etcher_core::NullSink, &cancel)
-                .and_then(|(dir, path)| {
-                    let metadata = Image::open(&path)?.metadata().clone();
-                    Ok((dir, path, metadata))
+            let result = etcher_image::fetch_streaming(&url, Arc::new(etcher_core::NullSink), &cancel)
+                .and_then(|download| {
+                    let metadata = Image::open_growing(
+                        &download.path,
+                        download.state.clone(),
+                        download.total,
+                    )?
+                    .metadata()
+                    .clone();
+                    Ok((download, metadata))
                 });
             let _ = tx.send(Msg::ImageDownloaded {
                 generation,
@@ -601,7 +620,7 @@ impl App {
 
     /// Per the user's direct instruction (2026-12-08): a URL download
     /// needs to be cancellable, same as a flash. Cancelling the token
-    /// makes `fetch_to_temp` return promptly with a cancelled error, which
+    /// makes `fetch_streaming` return promptly with a cancelled error, which
     /// `drain()` would otherwise still show as `image_error` — cleared
     /// here instead, upfront, same as `cancel_image()` does for a plain
     /// local pick, so the UI goes back to idle immediately rather than
@@ -612,6 +631,14 @@ impl App {
         }
         self.downloading = None;
         self.image_error = None;
+        // Metadata may already have been read (and `self.image` set) by the
+        // time this is reachable — see `image_column`'s doc comment on why
+        // the download view stays up past that point. The file will never
+        // finish now, so the pick goes back to unselected, same as
+        // `cancel_image()`.
+        self.image = None;
+        self.image_temp = None;
+        self.reassess();
     }
 
     fn reassess(&mut self) {
@@ -632,7 +659,24 @@ impl App {
         });
     }
 
+    /// Clears `downloading`/`download_cancel` once the download they refer
+    /// to has actually finished (success, error, or cancellation) — not
+    /// just once its metadata was read, which can happen well before the
+    /// rest of the file arrives. Polled every frame (see `drain`'s only
+    /// caller) rather than from a message, since the download thread itself
+    /// has no further message to send after `Msg::ImageDownloaded`.
+    fn reconcile_download(&mut self) {
+        if self.downloading.is_some()
+            && let Some(download) = &self.image_temp
+            && download.state.is_finished()
+        {
+            self.downloading = None;
+            self.download_cancel = None;
+        }
+    }
+
     fn drain(&mut self) {
+        self.reconcile_download();
         let mut changed = false;
         while let Ok(msg) = self.rx.try_recv() {
             changed = true;
@@ -651,14 +695,24 @@ impl App {
                 }
                 Msg::ImageDownloaded { generation, result } => {
                     if self.downloading.as_ref().map(|(g, _)| *g) == Some(generation) {
-                        self.downloading = None;
-                        self.download_cancel = None;
                         match *result {
-                            Ok((dir, path, metadata)) => {
-                                self.image_temp = Some(dir);
+                            Ok((download, metadata)) => {
+                                let path = download.path.clone();
+                                self.image_temp = Some(download);
                                 self.image = Some(SelectedImage { path, metadata });
+                                // `self.downloading`/`download_cancel` stay
+                                // set: metadata is known, but the download
+                                // itself may still be running — the user
+                                // asked to keep showing "Downloading…" and
+                                // its Cancel button until it actually
+                                // finishes (polled below, every frame) or a
+                                // flash starts (which replaces this whole
+                                // screen). `reconcile_download` is what
+                                // eventually clears them.
                             }
                             Err(e) => {
+                                self.downloading = None;
+                                self.download_cancel = None;
                                 self.image_temp = None;
                                 self.image = None;
                                 // A popup, not `image_error` (see `Modal::Alert`'s
@@ -812,13 +866,24 @@ impl App {
     fn begin_flash(&mut self, devices: Vec<String>, allow_system: bool) {
         let Some(image) = &self.image else { return };
         let path = image.path.clone();
+        // A cheap copy, not a move: `image_temp` stays alive in `self` so a
+        // retry after a failed/cancelled flash can pick the same
+        // still-running download back up (see `image_temp`'s doc comment).
+        let download = self.image_temp.as_ref().map(|d| (d.state.clone(), d.total));
         self.last_write_speed = None;
         self.operation = Operation::Flash;
         if cfg!(target_os = "macos") {
-            self.begin_flash_in_process(path, devices, allow_system);
+            self.begin_flash_in_process(path, devices, allow_system, download);
         } else {
             self.phase = Phase::Authorising;
-            flash::begin(path, image.metadata.clone(), devices, allow_system, self.tx.clone());
+            flash::begin(
+                path,
+                image.metadata.clone(),
+                devices,
+                allow_system,
+                download,
+                self.tx.clone(),
+            );
         }
     }
 
@@ -827,7 +892,13 @@ impl App {
     /// in-process — works unprivileged there via `authopen`. See
     /// `flash::begin` for Linux/Windows, which goes through a helper
     /// subprocess instead.
-    fn begin_flash_in_process(&mut self, path: PathBuf, devices: Vec<String>, allow_system: bool) {
+    fn begin_flash_in_process(
+        &mut self,
+        path: PathBuf,
+        devices: Vec<String>,
+        allow_system: bool,
+        download: Option<(Arc<etcher_image::DownloadState>, u64)>,
+    ) {
         let cancel = CancelToken::new();
         self.cancel = Some(cancel.clone());
         self.phase = Phase::Running {
@@ -837,7 +908,10 @@ impl App {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = (|| -> Result<()> {
-                let image = Image::open(&path)?;
+                let image = match &download {
+                    Some((state, total)) => Image::open_growing(&path, state.clone(), *total)?,
+                    None => Image::open(&path)?,
+                };
                 let requirements = ImageRequirements::new(&path, image.metadata());
                 let (open_drives, targets) = OpenDrives::open(&requirements, &devices, allow_system)?;
                 let sink = {
@@ -1530,23 +1604,16 @@ impl App {
 
     fn image_column(&mut self, ui: &mut egui::Ui) {
         ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-            if let Some(image) = &self.image {
-                // `source-selector.tsx`: `middleEllipsis(imageName, 20)`,
-                // with the full name as a tooltip — one line, truncated
-                // from the middle, not wrapped onto two lines.
-                let truncated = middle_ellipsis(&image.metadata.name, 20);
-                ui.label(egui::RichText::new(truncated).color(palette::TEXT_ON_DARK))
-                    .on_hover_text(&image.metadata.name);
-                if ui.link(egui::RichText::new("Cancel").color(palette::LINK)).clicked() {
-                    self.cancel_image();
-                    return;
-                }
-                if let Some(size) = image.metadata.size {
-                    ui.label(egui::RichText::new(crate::fmt::bytes(size)).color(palette::TEXT_ON_DARK_WEAK));
-                }
-            } else if self.reading.is_some() {
-                ui.label(egui::RichText::new("Reading…").color(palette::TEXT_ON_DARK));
-            } else if let Some((_, url)) = &self.downloading {
+            if let Some((_, url)) = &self.downloading {
+                // Checked before `self.image`, even though metadata (and so
+                // `self.image`) is usually already set by this point: per
+                // the user's instruction (2026-12-12), this download view —
+                // spinner, URL, Cancel — stays up until the download
+                // actually finishes (`reconcile_download` clears
+                // `self.downloading` only then) or a flash starts (which
+                // replaces this whole screen), not just until metadata is
+                // known.
+                //
                 // Per the user's direct instruction (2026-12-08): a plain
                 // "Downloading…" label gave no sign of life for a slow
                 // fetch — easy to mistake for a hang or a crash. A spinner
@@ -1562,6 +1629,22 @@ impl App {
                 if ui.link(egui::RichText::new("Cancel").color(palette::LINK)).clicked() {
                     self.cancel_download();
                 }
+            } else if let Some(image) = &self.image {
+                // `source-selector.tsx`: `middleEllipsis(imageName, 20)`,
+                // with the full name as a tooltip — one line, truncated
+                // from the middle, not wrapped onto two lines.
+                let truncated = middle_ellipsis(&image.metadata.name, 20);
+                ui.label(egui::RichText::new(truncated).color(palette::TEXT_ON_DARK))
+                    .on_hover_text(&image.metadata.name);
+                if ui.link(egui::RichText::new("Cancel").color(palette::LINK)).clicked() {
+                    self.cancel_image();
+                    return;
+                }
+                if let Some(size) = image.metadata.size {
+                    ui.label(egui::RichText::new(crate::fmt::bytes(size)).color(palette::TEXT_ON_DARK_WEAK));
+                }
+            } else if self.reading.is_some() {
+                ui.label(egui::RichText::new("Reading…").color(palette::TEXT_ON_DARK));
             } else {
                 // Real buttons stack with no gap between them (confirmed
                 // against a real screenshot's button-to-button spacing).
@@ -1749,6 +1832,16 @@ impl App {
                 cancel.cancel();
             } else if let Some(elevated) = &self.elevated {
                 elevated.cancel();
+            }
+            // A flash reading a still-growing download can be blocked
+            // inside `GrowingReader`, waiting for more bytes — which
+            // `cancel`/`elevated.cancel()` above can't unblock on their own
+            // (they're a separate `CancelToken` from the download's). Also
+            // cancel the download itself so that read unblocks; `image_temp`
+            // stays in place (not dropped) so a retry still has the file,
+            // just no longer growing.
+            if let Some(download) = &self.image_temp {
+                download.cancel();
             }
         }
     }

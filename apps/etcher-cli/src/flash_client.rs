@@ -36,6 +36,16 @@ pub struct Request {
     pub image: ImageRequirements,
     pub devices: Vec<String>,
     pub allow_system: bool,
+    /// Set when `image`'s file is a URL download that may still be
+    /// streaming in: `(state, total)` from the caller's own
+    /// `etcher_image::StreamingDownload`, cheap to copy (an `Arc` clone and
+    /// a `u64`) so `Request` doesn't need to own the download itself — the
+    /// caller keeps that alive (and reusable across a retry after a failed
+    /// or cancelled flash) for as long as the image stays selected. `None`
+    /// for a plain local pick. Lets [`feed`]'s `stream_image` open a
+    /// growing file and keep pipelining the rest of the download while
+    /// flashing, instead of needing the whole thing to finish first.
+    pub download: Option<(Arc<etcher_image::DownloadState>, u64)>,
 }
 
 /// The running flash or clone, for cancelling it.
@@ -211,11 +221,18 @@ fn feed_blocking(
     *handle.frames.lock().unwrap_or_else(|e| e.into_inner()) = Some(frames.clone());
     on_connected();
 
+    // Moved out after the closure above (which only touched `image`/
+    // `devices`/`allow_system`); cheap to copy, and the caller's own
+    // `StreamingDownload` (which owns the download itself) stays alive on
+    // its side regardless of what happens here.
+    let download = request.download;
     let source_error: SourceError = Arc::default();
     {
         let source_error = source_error.clone();
         let cancelled = handle.cancelled.clone();
-        std::thread::spawn(move || stream_image(image_path, frames, cancelled, source_error));
+        std::thread::spawn(move || {
+            stream_image(image_path, download, frames, cancelled, source_error)
+        });
     }
 
     let mut finished = false;
@@ -415,12 +432,16 @@ fn write_remote_file(data_listener: HelperListener, path: PathBuf, handle: Handl
 /// Reads and decompresses the image, sending it to the helper in frames.
 fn stream_image(
     path: PathBuf,
+    download: Option<(Arc<etcher_image::DownloadState>, u64)>,
     frames: FrameSender,
     cancelled: Arc<AtomicBool>,
     source_error: SourceError,
 ) {
     let result = (|| -> Result<(), EtcherError> {
-        let image = Image::open(&path)?;
+        let image = match &download {
+            Some((state, total)) => Image::open_growing(&path, state.clone(), *total)?,
+            None => Image::open(&path)?,
+        };
         let mut reader = image.reader()?;
         let mut buf = vec![0u8; CHUNK_SIZE];
         loop {

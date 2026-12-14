@@ -204,6 +204,19 @@ pub struct StreamingDownload {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+impl StreamingDownload {
+    /// Signals the download to stop, without waiting for its thread to —
+    /// unlike dropping this, which joins (and can block the caller for as
+    /// long as one `read()` call takes). A caller that wants to keep the
+    /// `StreamingDownload` around (a retry-safe `App` holding it in a field,
+    /// say) can use this to unblock a reader waiting on it — e.g. a flash
+    /// cancelled while still reading a growing file — without ending the
+    /// download's own lifetime right away.
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+}
+
 impl Drop for StreamingDownload {
     fn drop(&mut self) {
         self.cancel.cancel();

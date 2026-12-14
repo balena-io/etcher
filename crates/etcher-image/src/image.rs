@@ -328,6 +328,15 @@ impl Image {
         &self.metadata
     }
 
+    /// True for an image opened with [`Image::open_growing`] whose file may
+    /// still be incomplete — callers that would otherwise seek straight into
+    /// the backing file (bypassing [`Image::reader`]'s growing-aware
+    /// streaming) need to check this first, or they risk reading past
+    /// whatever the download has written so far.
+    pub fn is_growing(&self) -> bool {
+        matches!(self.root, Root::Growing(_))
+    }
+
     /// Opens a fresh streaming reader of the raw disk image.
     pub fn reader(&self) -> Result<ImageReader> {
         let root_position = Arc::new(AtomicU64::new(0));
