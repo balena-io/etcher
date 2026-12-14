@@ -1,0 +1,64 @@
+---
+name: test etcher natively on each OS
+# https://github.com/product-os/flowzone/tree/master/.github/actions
+#
+# Added (2026-12-14) to restore native per-OS coverage. Flowzone's own
+# "Is rust" detection (a root Cargo.toml) already runs fmt/clippy/test, but
+# only by cross-compiling to Linux targets via `cross` — it never touches
+# a real macOS or Windows host, so macos.rs/windows.rs/authopen.rs (all
+# `cfg`-gated to their own OS) had zero CI coverage, and apps/etcher-cli's
+# own CLI integration tests (which spawn the compiled `etcher` binary as a
+# subprocess) can't run under that job's QEMU emulation either. This action
+# is invoked once per OS in `flowzone.yml`'s `custom_test_matrix`
+# (ubuntu-22.04, windows-2022, macos-latest-xlarge) — the same three OSes
+# `.github/actions/publish/action.yml` builds releases for — and does the
+# same fmt/clippy/test, natively, on each. Flowzone's `custom_test` job
+# already checks out the versioned commit before invoking this action, so
+# there's no checkout step here either.
+inputs:
+  json:
+    description: 'JSON stringified object containing all the inputs from the calling workflow'
+    required: true
+  secrets:
+    description: 'JSON stringified object containing all the secrets from the calling workflow'
+    required: true
+  variables:
+    description: 'JSON stringified object containing all the variables from the calling workflow'
+    required: false
+
+runs:
+  # https://docs.github.com/en/actions/creating-actions/creating-a-composite-action
+  using: 'composite'
+  steps:
+    # Pinned to the same commit Flowzone's own "Test rust" job uses for
+    # this action, so it's already vetted by that project. `components`
+    # (not a separate `rustup component add` step) gets clippy/rustfmt
+    # whether or not the runner's default toolchain already has them.
+    - name: Set up Rust toolchain
+      uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
+      with:
+        toolchain: stable
+        components: clippy, rustfmt
+
+    # The `gui` feature needs no Linux -dev packages to *build* — see
+    # docs/CONTRIBUTING.md: winit/glutin dlopen their windowing/GL libs at
+    # runtime rather than linking them. Nothing to install here beyond
+    # what ubuntu-22.04 already ships (a C toolchain, pkg-config).
+
+    - name: Check formatting
+      shell: bash
+      run: cargo fmt --check
+
+    - name: Lint with clippy
+      shell: bash
+      run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+    # --locked (not --release): this mirrors Flowzone's own "Test rust"
+    # job, which tests a dev build too — the point here is coverage of
+    # OS-specific code paths, not producing an artifact (that's
+    # .github/actions/publish's job). Ignored tests (real-drive e2e, GPU
+    # pixel-snapshot tests) are skipped by default, same as everywhere
+    # else in this project.
+    - name: Run tests
+      shell: bash
+      run: cargo test --workspace --all-features --locked
