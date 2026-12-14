@@ -12,7 +12,7 @@ Make sure you check out [`architecture.md`][ARCHITECTURE], which explains how al
 
 #### Common
 
-- [Rust](https://rustup.rs), installed via `rustup` (stable; the workspace's minimum supported version is 1.88, pinned in `Cargo.toml`'s `rust-version`)
+- [Rust](https://rustup.rs), installed via `rustup` (stable; the workspace's minimum supported version is 1.95, pinned in `Cargo.toml`'s `rust-version` — higher than the language itself needs, because the `gui` feature's own dependencies (egui/eframe) require it)
 - The `clippy` and `rustfmt` components: `rustup component add clippy rustfmt`
 
 Everything else — decompression, checksums, USB device access — is a pure-Rust or vendored-C dependency pulled in by Cargo; there's no separate system package to install for them (in particular, no `libusb`/`libudev` development package is needed, unlike the old Node/`libusb`-based tooling).

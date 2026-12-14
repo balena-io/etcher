@@ -12,7 +12,7 @@ docker run --rm -v "$repo:/src:ro" -v "$repo/scripts/container-checks:/check:ro"
 
 | Script | What it does |
 |---|---|
-| `check.sh` | Linux: fmt, clippy (with and without the terminal UI), tests, real `lsblk`, a network scan, the Rust 1.88 minimum; Windows (MinGW cross): clippy and linking the test binaries |
+| `check.sh` | Linux: fmt, clippy (with and without the terminal UI), tests, real `lsblk`, a network scan, the Rust 1.95 minimum; Windows (MinGW cross): clippy and linking the test binaries |
 | `check-windows.sh` | Windows-only cross clippy for every crate, with and without the terminal UI |
 | `e2e.sh` | Real `etcher flash`/`etcher clone` against a `losetup`-backed loop device (`apps/etcher-cli/tests/e2e_linux_flash.rs`) — needs `--privileged`, see below |
 

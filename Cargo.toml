@@ -16,8 +16,11 @@ license = "Apache-2.0"
 authors = ["Balena Ltd. <hello@balena.io>"]
 homepage = "https://etcher.io"
 repository = "https://github.com/balena-io/etcher"
-# let-chains (`if let … && let …`) need 1.88.
-rust-version = "1.88"
+# let-chains (`if let … && let …`) need 1.88, but the `gui` feature's own
+# deps (egui/eframe 0.37, rfd 0.18) need newer rustc still; 1.95 is the
+# actual floor across the whole workspace with `--all-features` (what
+# Flowzone's Rust job builds/tests/lints with).
+rust-version = "1.95"
 # This is an application's own internal crates, not a library meant for
 # crates.io — Flowzone's Rust job runs `cargo publish --workspace`
 # whenever CARGO_REGISTRY_TOKEN is set (inherited org-wide via
