@@ -3659,6 +3659,17 @@ fn left_pane_content(
         // `with_layout(Align::Center)` — tried first — does nothing,
         // confirmed directly with the test harness (2026-12-09): still
         // flush against the pane's left margin, not centered.
+        // Same bolt asset/sizing as `steps_row`'s `icon_bolt` and
+        // `finish_left_pane_body`'s (there, muted and badged once the
+        // flash is done) — here, full `ICON_CREAM` since flashing is
+        // actively in progress, with no badge yet to overlap.
+        let bolt_size = egui::vec2(27.0, 40.0);
+        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+            let (bolt_rect, _) = ui.allocate_exact_size(bolt_size, egui::Sense::hover());
+            icon_bolt(ui, bolt_rect.center(), palette::ICON_CREAM);
+        });
+        ui.add_space(16.0);
+
         if let Some(image) = image {
             centered_row(ui, |ui| {
                 ui.add(
