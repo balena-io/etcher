@@ -45,8 +45,26 @@ fn serve_once(body: Vec<u8>) -> String {
     url
 }
 
-fn etcher(args: &[&str]) -> Output {
+/// Builds a `Command` for the compiled `etcher` binary. Under `cross`, the
+/// top-level test harness runs through QEMU automatically, but a plain
+/// `Command::new(env!("CARGO_BIN_EXE_etcher"))` execs the foreign-arch binary
+/// directly and fails (`ENOEXEC`, then a shell misinterpreting the raw ELF
+/// bytes). `cross` sets `CROSS_RUNNER` to the qemu invocation to wrap such
+/// subprocesses in; honor it when present.
+fn etcher_cmd() -> Command {
+    if let Ok(runner) = std::env::var("CROSS_RUNNER") {
+        let mut parts = runner.split_whitespace();
+        if let Some(program) = parts.next() {
+            let mut cmd = Command::new(program);
+            cmd.args(parts).arg(env!("CARGO_BIN_EXE_etcher"));
+            return cmd;
+        }
+    }
     Command::new(env!("CARGO_BIN_EXE_etcher"))
+}
+
+fn etcher(args: &[&str]) -> Output {
+    etcher_cmd()
         .args(args)
         // Agents run without a TTY: nothing may prompt.
         .stdin(Stdio::null())
@@ -239,7 +257,7 @@ fn flash_from_url_overlaps_downloading_with_writing() {
 
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("out.img");
-    let child = Command::new(env!("CARGO_BIN_EXE_etcher"))
+    let child = etcher_cmd()
         .args([
             "--json",
             "flash",
@@ -458,7 +476,7 @@ fn helper_talks_the_ipc_protocol_and_refuses_bad_requests() {
     let listener = HelperListener::new().unwrap();
     let log_dir = tempfile::tempdir().unwrap();
     let log = log_dir.path().join("helper.log");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_etcher"))
+    let mut child = etcher_cmd()
         .args([
             "-v",
             "helper",
@@ -526,7 +544,7 @@ fn detached_helper_returns_at_once_and_connects() {
     use std::time::Duration;
 
     let listener = HelperListener::new().unwrap();
-    let status = Command::new(env!("CARGO_BIN_EXE_etcher"))
+    let status = etcher_cmd()
         .args([
             "helper",
             "--detach",

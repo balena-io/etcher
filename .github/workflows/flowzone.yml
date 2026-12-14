@@ -40,8 +40,11 @@ jobs:
       # Flowzone's own native Rust detection (separate from
       # custom_test_matrix above, which runs .github/actions/test) defaults
       # to cross-compiling/testing 5 Linux targets via `cross`+QEMU. Etcher
-      # only ever ships x86_64 Linux (see publish/action.yml's own matrix —
-      # no aarch64/arm/armv7/i686 Linux release exists), so the other 4 were
-      # pure overhead: irrelevant architectures, and QEMU-incompatible with
-      # apps/etcher-cli's subprocess-spawning CLI integration tests anyway.
-      cargo_targets: x86_64-unknown-linux-gnu
+      # only ever ships x86_64 Linux today (see publish/action.yml's own
+      # matrix), but aarch64 Linux is worth keeping covered (Raspberry
+      # Pi-class and other arm64 desktops/laptops); 32-bit arm/armv7/i686
+      # are dropped as genuinely irrelevant to this project. Subprocess-
+      # spawning tests (tests/cli.rs) need CROSS_RUNNER-aware invocation to
+      # pass under either target's QEMU emulation — see cli.rs's `etcher()`
+      # helper.
+      cargo_targets: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
