@@ -37,3 +37,11 @@ jobs:
       restrict_custom_actions: false
       github_prerelease: true
       cloudflare_website: 'etcher'
+      # Flowzone's own native Rust detection (separate from
+      # custom_test_matrix above, which runs .github/actions/test) defaults
+      # to cross-compiling/testing 5 Linux targets via `cross`+QEMU. Etcher
+      # only ever ships x86_64 Linux (see publish/action.yml's own matrix —
+      # no aarch64/arm/armv7/i686 Linux release exists), so the other 4 were
+      # pure overhead: irrelevant architectures, and QEMU-incompatible with
+      # apps/etcher-cli's subprocess-spawning CLI integration tests anyway.
+      cargo_targets: x86_64-unknown-linux-gnu
