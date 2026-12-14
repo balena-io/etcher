@@ -171,6 +171,15 @@ runs:
       run: |
         set -euo pipefail
         PATH="/c/Program Files/DigiCert/DigiCert One Signing Manager Tools:${PATH}"
+        # The old Electron pipeline ran certsync and the actual signtool call
+        # back-to-back in one shell step; we'd split them across separate
+        # steps (with a `cargo build`/`cargo wix` in between), and signtool
+        # then couldn't find the cert at all ("No certificates were found
+        # that met all the given criteria") despite certsync having
+        # succeeded earlier in the job. Re-sync here, immediately before
+        # signing, rather than trust it survives the process boundary.
+        smctl.exe windows certsync
+        /c/Windows/System32/certutil.exe -csp "DigiCert Signing Manager KSP" -key -user
         # The old action hardcoded a `${runner_arch}` bash variable here,
         # which is unset (the real value is `$RUNNER_ARCH`, e.g. `X64`) —
         # that line silently did nothing before, it just happened not to
@@ -182,11 +191,16 @@ runs:
           echo "::error::signtool.exe not found under Windows Kits" >&2
           exit 1
         fi
+        echo "Using signtool: ${SIGNTOOL}"
         "${SIGNTOOL}" sign \
           -sha1 "${SM_CODE_SIGNING_CERT_SHA1_HASH}" \
           -tr "${TIMESTAMP_SERVER}" -td sha256 -fd sha256 -d balena-etcher \
           target/release/etcher.exe
       env:
+        SM_CLIENT_CERT_PASSWORD: ${{ fromJSON(inputs.secrets).SM_CLIENT_CERT_PASSWORD }}
+        SM_CLIENT_CERT_FILE: '${{ runner.temp }}\Certificate_pkcs12.p12'
+        SM_HOST: ${{ fromJSON(inputs.secrets).SM_HOST }}
+        SM_API_KEY: ${{ fromJSON(inputs.secrets).SM_API_KEY }}
         SM_CODE_SIGNING_CERT_SHA1_HASH: ${{ fromJSON(inputs.secrets).SM_CODE_SIGNING_CERT_SHA1_HASH }}
         TIMESTAMP_SERVER: http://timestamp.digicert.com
 
@@ -210,13 +224,22 @@ runs:
       run: |
         set -euo pipefail
         PATH="/c/Program Files/DigiCert/DigiCert One Signing Manager Tools:${PATH}"
+        # See "Sign etcher.exe"'s comment: re-sync in the same step/process
+        # as the signtool call rather than trust an earlier step's sync.
+        smctl.exe windows certsync
+        /c/Windows/System32/certutil.exe -csp "DigiCert Signing Manager KSP" -key -user
         SIGNTOOL="$(find '/c/Program Files (x86)/Windows Kits/10/bin' -iname signtool.exe -path '*x64*' | sort -V | tail -1)"
+        echo "Using signtool: ${SIGNTOOL}"
         "${SIGNTOOL}" sign \
           -sha1 "${SM_CODE_SIGNING_CERT_SHA1_HASH}" \
           -tr "${TIMESTAMP_SERVER}" -td sha256 -fd sha256 -d balena-etcher \
           "target/wix/Etcher-${VERSION}-x64.msi"
       env:
         VERSION: ${{ steps.version.outputs.version }}
+        SM_CLIENT_CERT_PASSWORD: ${{ fromJSON(inputs.secrets).SM_CLIENT_CERT_PASSWORD }}
+        SM_CLIENT_CERT_FILE: '${{ runner.temp }}\Certificate_pkcs12.p12'
+        SM_HOST: ${{ fromJSON(inputs.secrets).SM_HOST }}
+        SM_API_KEY: ${{ fromJSON(inputs.secrets).SM_API_KEY }}
         SM_CODE_SIGNING_CERT_SHA1_HASH: ${{ fromJSON(inputs.secrets).SM_CODE_SIGNING_CERT_SHA1_HASH }}
         TIMESTAMP_SERVER: http://timestamp.digicert.com
 
