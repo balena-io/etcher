@@ -389,8 +389,14 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        python3 -m pip install --user dmgbuild
-        echo "$(python3 -m site --user-base)/bin" >> "${GITHUB_PATH}"
+        # The runner's Homebrew-managed Python refuses a plain `pip install`
+        # (PEP 668, "externally-managed-environment"). `pipx` gives dmgbuild
+        # its own isolated venv and symlinks just its CLI entry point into
+        # ~/.local/bin, which isn't on PATH yet in this non-interactive
+        # shell (that only happens via `pipx ensurepath`, which edits shell
+        # rc files nothing here sources), so add it explicitly.
+        pipx install dmgbuild
+        echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
 
     - name: Build, sign and notarize the .dmg (both architectures)
       if: runner.os == 'macOS'
