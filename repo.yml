@@ -1,4 +1,4 @@
 ---
-type: rust
+type: generic
 release: github
 publishMetadata: true
