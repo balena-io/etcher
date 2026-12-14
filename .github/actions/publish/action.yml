@@ -217,8 +217,11 @@ runs:
         # looking for `wix\License.rtf` relative to the repo root instead and
         # failing with "the system cannot find the file". `cd` into the
         # crate so that assumption holds, same as a plain local `cargo wix`.
+        # `-p`/`--package` is still required even from inside the crate's own
+        # directory: cargo-wix refuses to guess which workspace member to
+        # build ("Workspace detected. Please pass a package name.").
         ( cd apps/etcher-cli && \
-          cargo wix --no-build --nocapture --install-version "${VERSION}" \
+          cargo wix -p etcher-cli --no-build --nocapture --install-version "${VERSION}" \
             --output "../../target/wix/Etcher-${VERSION}-x64.msi" )
       env:
         VERSION: ${{ steps.version.outputs.version }}
