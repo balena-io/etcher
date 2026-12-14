@@ -53,7 +53,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use etcher_core::{
-    CancelToken, ErrorCode, Event, EventSink, EtcherError, PROGRESS_INTERVAL, Result, Stage,
+    CancelToken, ErrorCode, EtcherError, Event, EventSink, PROGRESS_INTERVAL, Result, Stage,
     StageState,
 };
 use sha2::{Digest, Sha256};
@@ -144,7 +144,10 @@ pub fn relaunch(path: &Path) {
         // `.app` bundles are launched via Launch Services, not by directly
         // executing a file inside them; `-n` opens a new instance even if
         // this one (about to exit) is technically still running.
-        let _ = std::process::Command::new("open").arg("-n").arg(path).spawn();
+        let _ = std::process::Command::new("open")
+            .arg("-n")
+            .arg(path)
+            .spawn();
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -155,13 +158,17 @@ pub fn relaunch(path: &Path) {
 
 // --- AppImage -----------------------------------------------------------
 
-fn apply_appimage(notice: &UpdateNotice, events: &dyn EventSink, cancel: &CancelToken) -> Result<Applied> {
-    let appimage_path = std::env::var_os("APPIMAGE").map(PathBuf::from).ok_or_else(|| {
-        EtcherError::new(ErrorCode::Unsupported, "not running from an AppImage")
-    })?;
-    let dir = appimage_path.parent().ok_or_else(|| {
-        EtcherError::new(ErrorCode::Io, "the AppImage has no parent directory")
-    })?;
+fn apply_appimage(
+    notice: &UpdateNotice,
+    events: &dyn EventSink,
+    cancel: &CancelToken,
+) -> Result<Applied> {
+    let appimage_path = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .ok_or_else(|| EtcherError::new(ErrorCode::Unsupported, "not running from an AppImage"))?;
+    let dir = appimage_path
+        .parent()
+        .ok_or_else(|| EtcherError::new(ErrorCode::Io, "the AppImage has no parent directory"))?;
 
     let resolved = resolve_assets(notice)?;
     let sums = fetch_text_asset(&resolved.sums.browser_download_url)?;
@@ -186,7 +193,9 @@ fn apply_appimage(notice: &UpdateNotice, events: &dyn EventSink, cancel: &Cancel
             e,
         ));
     }
-    Ok(Applied::Relaunch { path: appimage_path })
+    Ok(Applied::Relaunch {
+        path: appimage_path,
+    })
 }
 
 #[cfg(unix)]
@@ -202,9 +211,17 @@ fn mark_executable(path: &Path) -> Result<()> {
 
 // --- macOS `.app` bundle --------------------------------------------------
 
-fn apply_macos(notice: &UpdateNotice, events: &dyn EventSink, cancel: &CancelToken) -> Result<Applied> {
-    let bundle = macos_app_bundle()
-        .ok_or_else(|| EtcherError::new(ErrorCode::Unsupported, "not running from an Etcher.app bundle"))?;
+fn apply_macos(
+    notice: &UpdateNotice,
+    events: &dyn EventSink,
+    cancel: &CancelToken,
+) -> Result<Applied> {
+    let bundle = macos_app_bundle().ok_or_else(|| {
+        EtcherError::new(
+            ErrorCode::Unsupported,
+            "not running from an Etcher.app bundle",
+        )
+    })?;
     let bundle_str = bundle.to_string_lossy();
     if bundle_str.contains("/AppTranslocation/") || bundle_str.contains("/Volumes/") {
         return Err(EtcherError::new(
@@ -249,7 +266,10 @@ fn apply_macos(notice: &UpdateNotice, events: &dyn EventSink, cancel: &CancelTok
     if let Err(e) = std::fs::rename(&staged, &bundle) {
         // Best-effort restore so the app isn't left missing entirely.
         let _ = std::fs::rename(&old_backup, &bundle);
-        return Err(EtcherError::io(format!("installing the new {}", bundle.display()), e));
+        return Err(EtcherError::io(
+            format!("installing the new {}", bundle.display()),
+            e,
+        ));
     }
     let _ = std::fs::remove_dir_all(&old_backup);
     Ok(Applied::Relaunch { path: bundle })
@@ -270,7 +290,12 @@ fn stage_new_bundle(mount_point: &Path, running_team: &str) -> Result<PathBuf> {
     }
     run_command(
         "codesign",
-        &["--verify", "--deep", "--strict", &new_bundle_src.to_string_lossy()],
+        &[
+            "--verify",
+            "--deep",
+            "--strict",
+            &new_bundle_src.to_string_lossy(),
+        ],
     )?;
     let new_team = codesign_team_identifier(&new_bundle_src)?;
     if running_team.is_empty() || new_team.is_empty() || running_team != new_team {
@@ -284,7 +309,14 @@ fn stage_new_bundle(mount_point: &Path, running_team: &str) -> Result<PathBuf> {
         .unwrap_or(mount_point)
         .join("Etcher.app.update");
     let _ = std::fs::remove_dir_all(&staged);
-    run_command("cp", &["-R", &new_bundle_src.to_string_lossy(), &staged.to_string_lossy()])?;
+    run_command(
+        "cp",
+        &[
+            "-R",
+            &new_bundle_src.to_string_lossy(),
+            &staged.to_string_lossy(),
+        ],
+    )?;
     Ok(staged)
 }
 
@@ -315,7 +347,10 @@ fn run_command(program: &str, args: &[&str]) -> Result<()> {
     if !output.status.success() {
         return Err(EtcherError::new(
             ErrorCode::Io,
-            format!("{program} failed: {}", String::from_utf8_lossy(&output.stderr).trim()),
+            format!(
+                "{program} failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
         ));
     }
     Ok(())
@@ -332,12 +367,18 @@ fn bundle_from_exe_path(exe: &Path) -> Option<PathBuf> {
 }
 
 fn macos_app_bundle() -> Option<PathBuf> {
-    std::env::current_exe().ok().and_then(|exe| bundle_from_exe_path(&exe))
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| bundle_from_exe_path(&exe))
 }
 
 // --- Windows `.msi` -------------------------------------------------------
 
-fn apply_windows(notice: &UpdateNotice, events: &dyn EventSink, cancel: &CancelToken) -> Result<Applied> {
+fn apply_windows(
+    notice: &UpdateNotice,
+    events: &dyn EventSink,
+    cancel: &CancelToken,
+) -> Result<Applied> {
     let resolved = resolve_assets(notice)?;
     let sums = fetch_text_asset(&resolved.sums.browser_download_url)?;
 
@@ -389,7 +430,10 @@ struct ResolvedAssets {
 
 fn resolve_assets(notice: &UpdateNotice) -> Result<ResolvedAssets> {
     let asset_name = expected_asset_name(&notice.version).ok_or_else(|| {
-        EtcherError::new(ErrorCode::Unsupported, "no matching release asset for this platform")
+        EtcherError::new(
+            ErrorCode::Unsupported,
+            "no matching release asset for this platform",
+        )
     })?;
     let assets = fetch_release_assets(&notice.tag)?;
     let asset = find_asset(&assets, &asset_name, &notice.tag)?.clone();
@@ -399,7 +443,11 @@ fn resolve_assets(notice: &UpdateNotice) -> Result<ResolvedAssets> {
 
 fn expected_asset_name(version: &str) -> Option<String> {
     if cfg!(target_os = "macos") {
-        let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        };
         Some(format!("Etcher-{version}-{arch}.dmg"))
     } else if cfg!(windows) {
         Some(format!("Etcher-{version}-x64.msi"))
@@ -469,15 +517,19 @@ fn fetch_release_assets(tag: &str) -> Result<Vec<Asset>> {
         .read_to_string(&mut body)
         .map_err(|e| EtcherError::io("reading the release response", e))?;
     let parsed: ReleaseAssets = serde_json::from_str(&body).map_err(|e| {
-        EtcherError::new(ErrorCode::InvalidSource, format!("malformed release response: {e}"))
+        EtcherError::new(
+            ErrorCode::InvalidSource,
+            format!("malformed release response: {e}"),
+        )
     })?;
     Ok(parsed.assets)
 }
 
 fn fetch_text_asset(url: &str) -> Result<String> {
-    let response = api_agent().get(url).call().map_err(|e| {
-        EtcherError::new(ErrorCode::Unreachable, format!("downloading {url}: {e}"))
-    })?;
+    let response = api_agent()
+        .get(url)
+        .call()
+        .map_err(|e| EtcherError::new(ErrorCode::Unreachable, format!("downloading {url}: {e}")))?;
     if !response.status().is_success() {
         return Err(EtcherError::new(
             ErrorCode::Unreachable,
@@ -508,9 +560,10 @@ fn download_same_dir(
     stage.state = StageState::Active;
     events.emit(Event::StageChanged(stage.clone()));
 
-    let response = api_agent().get(url).call().map_err(|e| {
-        EtcherError::new(ErrorCode::Unreachable, format!("downloading {url}: {e}"))
-    })?;
+    let response = api_agent()
+        .get(url)
+        .call()
+        .map_err(|e| EtcherError::new(ErrorCode::Unreachable, format!("downloading {url}: {e}")))?;
     if !response.status().is_success() {
         return Err(EtcherError::new(
             ErrorCode::Unreachable,
@@ -601,7 +654,10 @@ fn sha256_file(path: &Path) -> Result<String> {
 
 fn verify_checksum(path: &Path, asset_name: &str, sums_text: &str) -> Result<()> {
     let expected = parse_sha256sums(sums_text, asset_name).ok_or_else(|| {
-        EtcherError::new(ErrorCode::Validation, format!("no checksum listed for {asset_name}"))
+        EtcherError::new(
+            ErrorCode::Validation,
+            format!("no checksum listed for {asset_name}"),
+        )
     })?;
     let actual = sha256_file(path)?;
     if actual != expected {

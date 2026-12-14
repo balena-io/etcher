@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
 use etcher_core::ipc::{CloneDestination, CloneFileWritten, Request, StreamedImage, connect_to_ui};
-use etcher_core::{CancelToken, EtcherError, ErrorCode, Event, EventSink, NdjsonSink, Result};
+use etcher_core::{CancelToken, ErrorCode, EtcherError, Event, EventSink, NdjsonSink, Result};
 use etcher_drives::ImageRequirements;
 use etcher_flash::{FlashOptions, Source, Target, TargetReader};
 

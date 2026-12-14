@@ -6,13 +6,13 @@
 use std::collections::HashMap;
 use std::ffi::CStr;
 
-use etcher_core::{EtcherError, ErrorCode, Result};
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 use core_foundation_sys::base::kCFAllocatorDefault;
 use core_foundation_sys::dictionary::{CFDictionaryGetValue, CFDictionaryRef};
+use etcher_core::{ErrorCode, EtcherError, Result};
 use io_kit_sys::keys::kIOServicePlane;
 use io_kit_sys::types::{io_iterator_t, io_object_t};
 use io_kit_sys::{
@@ -362,7 +362,6 @@ fn diskutil(args: &[&str]) -> Result<()> {
         ))
     }
 }
-
 
 #[cfg(test)]
 mod tests {

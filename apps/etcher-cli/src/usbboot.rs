@@ -26,7 +26,9 @@ use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use etcher_core::{CancelToken, ErrorCode, EtcherError, Event, EventSink, Result, Stage, StageState};
+use etcher_core::{
+    CancelToken, ErrorCode, EtcherError, Event, EventSink, Result, Stage, StageState,
+};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -92,7 +94,10 @@ pub fn list_entries() -> Vec<UsbbootEntry> {
             })
             .collect(),
         Err(err) => {
-            tracing::warn!("usbboot device scan failed, reporting none: {}", err.message);
+            tracing::warn!(
+                "usbboot device scan failed, reporting none: {}",
+                err.message
+            );
             Vec::new()
         }
     }
@@ -108,7 +113,10 @@ pub fn boot_and_resolve(
     events: Option<&Arc<dyn EventSink>>,
     cancel: &CancelToken,
 ) -> Result<PathBuf> {
-    let before: HashSet<String> = etcher_drives::list()?.into_iter().map(|d| d.device).collect();
+    let before: HashSet<String> = etcher_drives::list()?
+        .into_iter()
+        .map(|d| d.device)
+        .collect();
 
     let device = etcher_usbboot::scan()?
         .into_iter()

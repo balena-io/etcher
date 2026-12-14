@@ -23,11 +23,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use etcher_core::{CancelToken, EtcherError, ErrorCode, Event, EventSink, NdjsonSink};
+use clap::{ArgAction, CommandFactory, Parser, Subcommand};
+use etcher_core::{CancelToken, ErrorCode, EtcherError, Event, EventSink, NdjsonSink};
 use etcher_drives::{AssessedDrive, ImageRequirements};
 use etcher_flash::{FileTarget, FlashOptions, Target};
 use etcher_image::{BalenaImage, Image, SourceInput, SourceMetadata};
-use clap::{ArgAction, CommandFactory, Parser, Subcommand};
 use write::OpenDrives;
 
 #[derive(Parser)]
@@ -573,10 +573,7 @@ fn list_drives(image: Option<&Path>, all: bool, json: bool) -> Result<Exit, Etch
             #[cfg(feature = "usbboot")]
             usbboot: usbboot_entries,
         };
-        println!(
-            "{}",
-            serde_json::to_string(&out).expect("drives serialise")
-        );
+        println!("{}", serde_json::to_string(&out).expect("drives serialise"));
     } else {
         human::print_drives(&drives, total - drives.len());
         #[cfg(feature = "usbboot")]
@@ -643,7 +640,11 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
         Some(target) => {
             let target_str = target.to_string_lossy().into_owned();
             let port_key = usbboot::parse_target(&target_str).unwrap();
-            Some(usbboot::boot_and_resolve(port_key, json_events.as_ref(), &cancel)?)
+            Some(usbboot::boot_and_resolve(
+                port_key,
+                json_events.as_ref(),
+                &cancel,
+            )?)
         }
         None => None,
     };
@@ -657,7 +658,12 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
     }
     let source_canon = std::fs::canonicalize(image.path())
         .map_err(|e| EtcherError::io(format!("opening {}", image.path().display()), e))?;
-    check_files(&files, args.yes, |p| p == source_canon, "is the source image")?;
+    check_files(
+        &files,
+        args.yes,
+        |p| p == source_canon,
+        "is the source image",
+    )?;
     confirm_erase(&devices, args.yes)?;
 
     let reader = image.reader()?;
@@ -868,7 +874,11 @@ fn run_clone(args: &CloneArgs, json: bool) -> Result<Exit, EtcherError> {
         Some(target) => {
             let target_str = target.to_string_lossy().into_owned();
             let port_key = usbboot::parse_target(&target_str).unwrap();
-            Some(usbboot::boot_and_resolve(port_key, json_events.as_ref(), &cancel)?)
+            Some(usbboot::boot_and_resolve(
+                port_key,
+                json_events.as_ref(),
+                &cancel,
+            )?)
         }
         None => None,
     };
@@ -943,7 +953,10 @@ fn run_clone(args: &CloneArgs, json: bool) -> Result<Exit, EtcherError> {
         // Distinct from a plain destination name: this is a read FROM the
         // drive, and the progress bar should not read like "writing to the
         // drive you're trying to back up."
-        format!("a copy of {} ({})", source_drive.description, source_drive.device),
+        format!(
+            "a copy of {} ({})",
+            source_drive.description, source_drive.device
+        ),
         json_events,
         args.allow_system_drive,
         &cancel,

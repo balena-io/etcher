@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use etcher_core::{
-    CancelToken, EtcherError, ErrorCode, Event, EventSink, PROGRESS_INTERVAL, Result, Stage,
+    CancelToken, ErrorCode, EtcherError, Event, EventSink, PROGRESS_INTERVAL, Result, Stage,
     StageState,
 };
 
@@ -99,10 +99,12 @@ pub fn fetch_to_temp(
     // A plain GET, no HEAD first: a HEAD request against a signed URL (e.g.
     // a CDN redirect target) can fail even when the GET it's checking for
     // would have succeeded.
-    let response = agent
-        .get(url)
-        .call()
-        .map_err(|e| EtcherError::new(ErrorCode::Unreachable, format!("cannot reach {display_url}: {e}")))?;
+    let response = agent.get(url).call().map_err(|e| {
+        EtcherError::new(
+            ErrorCode::Unreachable,
+            format!("cannot reach {display_url}: {e}"),
+        )
+    })?;
     let status = response.status();
     if !status.is_success() {
         return Err(EtcherError::new(
@@ -263,10 +265,12 @@ pub fn fetch_streaming(
         .user_agent(concat!("etcher/", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
-    let response = agent
-        .get(url)
-        .call()
-        .map_err(|e| EtcherError::new(ErrorCode::Unreachable, format!("cannot reach {display_url}: {e}")))?;
+    let response = agent.get(url).call().map_err(|e| {
+        EtcherError::new(
+            ErrorCode::Unreachable,
+            format!("cannot reach {display_url}: {e}"),
+        )
+    })?;
     let status = response.status();
     if !status.is_success() {
         return Err(EtcherError::new(
@@ -471,7 +475,11 @@ fn redact_url(url: &str) -> String {
     };
     let without_userinfo = match (before_query.find("://"), before_query.rfind('@')) {
         (Some(scheme_end), Some(at)) if at > scheme_end => {
-            format!("{}://{}", &before_query[..scheme_end], &before_query[at + 1..])
+            format!(
+                "{}://{}",
+                &before_query[..scheme_end],
+                &before_query[at + 1..]
+            )
         }
         _ => before_query.to_string(),
     };
@@ -549,7 +557,10 @@ mod tests {
         // `PathBuf::join` treats a path with a drive prefix and no root as
         // replacing the base path entirely, escaping the download's temp
         // directory. Reject anything containing `:` instead.
-        assert_eq!(attachment_name(r#"attachment; filename="C:evil.txt""#), None);
+        assert_eq!(
+            attachment_name(r#"attachment; filename="C:evil.txt""#),
+            None
+        );
     }
 
     #[test]
@@ -558,7 +569,10 @@ mod tests {
             url_file_name("https://example.com/path/image.img?token=abc"),
             Some("image.img".into())
         );
-        assert_eq!(url_file_name("https://example.com/download"), Some("download".into()));
+        assert_eq!(
+            url_file_name("https://example.com/download"),
+            Some("download".into())
+        );
     }
 
     #[test]
@@ -567,7 +581,10 @@ mod tests {
             redact_url("https://user:secret@example.com/x?token=abc"),
             "https://example.com/x?<redacted>"
         );
-        assert_eq!(redact_url("https://example.com/plain"), "https://example.com/plain");
+        assert_eq!(
+            redact_url("https://example.com/plain"),
+            "https://example.com/plain"
+        );
     }
 
     /// A minimal one-shot HTTP server for these tests: reads the request
@@ -708,7 +725,10 @@ mod tests {
                 }
                 let mut stream = stream;
                 // Claims 1000 bytes, sends 10, then closes: a truncated body.
-                let _ = write!(stream, "HTTP/1.1 200 X\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 X\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n"
+                );
                 let _ = stream.write_all(&[0u8; 10]);
                 let _ = stream.flush();
             }
@@ -779,7 +799,8 @@ mod tests {
         // Reading it through the same `GrowingReader` a real consumer
         // (`Image::open_growing`) would use still gets every byte, waiting
         // out the server's pause rather than seeing a short read.
-        let mut reader = crate::growing::GrowingReader::open(&download.path, download.state.clone()).unwrap();
+        let mut reader =
+            crate::growing::GrowingReader::open(&download.path, download.state.clone()).unwrap();
         let mut out = Vec::new();
         reader.read_to_end(&mut out).unwrap();
         assert_eq!(out, body);

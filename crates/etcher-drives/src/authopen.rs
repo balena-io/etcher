@@ -25,14 +25,14 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 
-use etcher_core::{EtcherError, ErrorCode, Result};
+use etcher_core::{ErrorCode, EtcherError, Result};
 
 /// Asks `authopen` to open `path` and hands back the resulting fd as a
 /// [`File`]. `write` requests `O_RDWR` (never `-w`, which truncates — wrong
 /// for a device that already holds a partition table).
 pub(crate) fn open(path: &str, write: bool) -> Result<File> {
-    let (ours, theirs) = UnixStream::pair()
-        .map_err(|e| EtcherError::io("creating a socket for authopen", e))?;
+    let (ours, theirs) =
+        UnixStream::pair().map_err(|e| EtcherError::io("creating a socket for authopen", e))?;
 
     // authopen(1): `-o flags` takes raw open(2) flags, numeric.
     let mode = if write { libc::O_RDWR } else { libc::O_RDONLY };
@@ -78,7 +78,10 @@ pub(crate) fn open(path: &str, write: bool) -> Result<File> {
 /// Builds an error from authopen's exit status and stderr. A denied or
 /// cancelled authorization prompt is [`ErrorCode::Cancelled`]; anything else
 /// (missing right, no such file, authopen itself missing) is an I/O error.
-fn authopen_failed(child: &mut std::process::Child, status: std::process::ExitStatus) -> EtcherError {
+fn authopen_failed(
+    child: &mut std::process::Child,
+    status: std::process::ExitStatus,
+) -> EtcherError {
     let mut stderr = String::new();
     if let Some(mut pipe) = child.stderr.take() {
         use std::io::Read;

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use etcher_core::{EtcherError, ErrorCode, Result};
+use etcher_core::{ErrorCode, EtcherError, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipArchive};
@@ -342,9 +342,12 @@ impl Image {
         let root_position = Arc::new(AtomicU64::new(0));
         let inner = match &self.root {
             Root::File => open_stream(&self.path, &self.layers, root_position.clone())?,
-            Root::Growing(state) => {
-                open_stream_growing(&self.path, &self.layers, root_position.clone(), state.clone())?
-            }
+            Root::Growing(state) => open_stream_growing(
+                &self.path,
+                &self.layers,
+                root_position.clone(),
+                state.clone(),
+            )?,
         };
         Ok(ImageReader {
             inner,
@@ -451,10 +454,12 @@ fn open_stream_growing(
     let mut stream: BoxRead = Box::new(CountingReader::new(reader, counter));
     for layer in layers {
         stream = match layer {
-            Layer::StreamZip { name } => zip_stream::find_entry(stream, Some(name))
-                .map_err(|e| decode_err("reading zip", e))?
-                .ok_or_else(|| invalid(NO_MATCHING_FILE_MSG))?
-                .reader,
+            Layer::StreamZip { name } => {
+                zip_stream::find_entry(stream, Some(name))
+                    .map_err(|e| decode_err("reading zip", e))?
+                    .ok_or_else(|| invalid(NO_MATCHING_FILE_MSG))?
+                    .reader
+            }
             Layer::ZipEntry { .. } => {
                 unreachable!("open_growing never produces a ZipEntry layer")
             }

@@ -116,9 +116,15 @@ pub fn push_second_stage(t: &mut impl Transport, second_stage: &[u8]) -> Result<
     ep_write(t, second_stage)?;
 
     let response = ep_read(t, 4)?;
-    let code = i32::from_le_bytes(response.get(..4).ok_or_else(|| {
-        EtcherError::new(ErrorCode::Io, "short response pushing second-stage loader")
-    })?.try_into().unwrap());
+    let code = i32::from_le_bytes(
+        response
+            .get(..4)
+            .ok_or_else(|| {
+                EtcherError::new(ErrorCode::Io, "short response pushing second-stage loader")
+            })?
+            .try_into()
+            .unwrap(),
+    );
     if code != 0 {
         return Err(EtcherError::new(
             ErrorCode::Io,
@@ -170,9 +176,9 @@ pub fn file_server(
         let Some(message) = read_request(t, retry_delay)? else {
             return Ok(());
         };
-        let command_bytes = message
-            .get(..4)
-            .ok_or_else(|| EtcherError::new(ErrorCode::Io, "short file-request message from device"))?;
+        let command_bytes = message.get(..4).ok_or_else(|| {
+            EtcherError::new(ErrorCode::Io, "short file-request message from device")
+        })?;
         let command = i32::from_le_bytes(command_bytes.try_into().unwrap());
         let filename = parse_filename(message.get(4..).unwrap_or_default());
 
@@ -238,9 +244,12 @@ mod tests {
         }
 
         fn control_in(&mut self, _value: u16, _index: u16, _length: u16) -> Result<Vec<u8>> {
-            self.control_in_responses
-                .pop_front()
-                .unwrap_or_else(|| Err(EtcherError::new(ErrorCode::Io, "no more fake responses queued")))
+            self.control_in_responses.pop_front().unwrap_or_else(|| {
+                Err(EtcherError::new(
+                    ErrorCode::Io,
+                    "no more fake responses queued",
+                ))
+            })
         }
 
         fn bulk_out(&mut self, data: &[u8]) -> Result<()> {
@@ -277,7 +286,10 @@ mod tests {
         // The boot message is a 24-byte length+signature struct, then the
         // bootcode itself — each `epWrite` is a `send_size` control OUT
         // followed by the bulk OUT payload.
-        assert_eq!(t.sent_control_out, vec![(24, 0), (bootcode.len() as u16, 0)]);
+        assert_eq!(
+            t.sent_control_out,
+            vec![(24, 0), (bootcode.len() as u16, 0)]
+        );
         assert_eq!(t.sent_bulk.len(), 2);
         assert_eq!(t.sent_bulk[0].len(), 24);
         assert_eq!(

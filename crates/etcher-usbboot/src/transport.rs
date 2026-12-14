@@ -90,13 +90,12 @@ impl NusbTransport {
     pub fn open(device: &nusb::Device) -> Result<Self> {
         let num_interfaces = device
             .active_configuration()
-            .map_err(|err| EtcherError::new(ErrorCode::Io, format!("reading configuration: {err}")))?
+            .map_err(|err| {
+                EtcherError::new(ErrorCode::Io, format!("reading configuration: {err}"))
+            })?
             .num_interfaces();
-        let (interface_number, endpoint_address) = if num_interfaces == 1 {
-            (0, 1)
-        } else {
-            (1, 3)
-        };
+        let (interface_number, endpoint_address) =
+            if num_interfaces == 1 { (0, 1) } else { (1, 3) };
 
         let interface = device
             .claim_interface(interface_number)
@@ -106,7 +105,10 @@ impl NusbTransport {
             .endpoint::<Bulk, Out>(endpoint_address)
             .map_err(|err| open_err(&format!("opening endpoint {endpoint_address}"), err))?;
 
-        Ok(Self { interface, endpoint })
+        Ok(Self {
+            interface,
+            endpoint,
+        })
     }
 }
 
@@ -151,7 +153,9 @@ impl Transport for NusbTransport {
         for chunk in data.chunks(CHUNK_SIZE) {
             let mut attempts = 0;
             loop {
-                let completion = self.endpoint.transfer_blocking(chunk.to_vec().into(), TRANSFER_TIMEOUT);
+                let completion = self
+                    .endpoint
+                    .transfer_blocking(chunk.to_vec().into(), TRANSFER_TIMEOUT);
                 match completion.status {
                     Ok(()) => break,
                     Err(TransferError::Stall) if attempts < 3 => {

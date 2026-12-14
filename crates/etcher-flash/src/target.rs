@@ -126,7 +126,9 @@ mod target_reader_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("drive");
         // Not a multiple of any typical chunk size, to exercise a short final read.
-        let data: Vec<u8> = (0..(3 * 1024 * 1024 + 777)).map(|i| (i % 256) as u8).collect();
+        let data: Vec<u8> = (0..(3 * 1024 * 1024 + 777))
+            .map(|i| (i % 256) as u8)
+            .collect();
         let mut target = FileTarget::create(&path).unwrap();
         target.write_at(0, &data).unwrap();
 

@@ -324,6 +324,9 @@ mod tests {
             label: None,
         }];
         assert!(drive_contains_path(&d, &dir.join("clone-out.img")));
-        assert!(!drive_contains_path(&d, Path::new("/definitely/not/mounted/x.img")));
+        assert!(!drive_contains_path(
+            &d,
+            Path::new("/definitely/not/mounted/x.img")
+        ));
     }
 }

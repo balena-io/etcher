@@ -68,7 +68,10 @@ impl VirtualDrive {
 
     fn create(size_bytes: u64) -> Self {
         let backing = tempfile::NamedTempFile::new().unwrap().into_temp_path();
-        std::fs::File::create(&backing).unwrap().set_len(size_bytes).unwrap();
+        std::fs::File::create(&backing)
+            .unwrap()
+            .set_len(size_bytes)
+            .unwrap();
         Self::attach(backing)
     }
 
@@ -95,8 +98,14 @@ impl VirtualDrive {
             .and_then(|line| line.split_whitespace().next())
             .unwrap_or_else(|| panic!("hdiutil attach printed no device path: {stdout:?}"))
             .to_string();
-        assert!(device.starts_with("/dev/disk"), "unexpected hdiutil attach output: {stdout:?}");
-        Self { device, _backing: backing }
+        assert!(
+            device.starts_with("/dev/disk"),
+            "unexpected hdiutil attach output: {stdout:?}"
+        );
+        Self {
+            device,
+            _backing: backing,
+        }
     }
 
     fn raw(&self) -> String {
@@ -106,12 +115,15 @@ impl VirtualDrive {
 
 impl Drop for VirtualDrive {
     fn drop(&mut self) {
-        let _ = Command::new("hdiutil").args(["detach", &self.device]).output();
+        let _ = Command::new("hdiutil")
+            .args(["detach", &self.device])
+            .output();
     }
 }
 
 fn fixture_bytes() -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/images/etcher-test.img");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/images/etcher-test.img");
     std::fs::read(&path).unwrap()
 }
 
@@ -164,7 +176,11 @@ fn gui_clone_drive_to_file_on_a_real_virtual_drive() {
     let out = dir.path().join("clone-out.img");
 
     let mut app = App::new_without_poller();
-    app.begin_clone_in_process(drive.device.clone(), CloneDestinationKind::File(out.clone()), false);
+    app.begin_clone_in_process(
+        drive.device.clone(),
+        CloneDestinationKind::File(out.clone()),
+        false,
+    );
     wait_for_finish(&mut app);
 
     assert!(
@@ -174,7 +190,10 @@ fn gui_clone_drive_to_file_on_a_real_virtual_drive() {
     );
 
     let mut written = vec![0u8; size as usize];
-    std::fs::File::open(&out).unwrap().read_exact(&mut written).unwrap();
+    std::fs::File::open(&out)
+        .unwrap()
+        .read_exact(&mut written)
+        .unwrap();
     assert_eq!(&written[..bytes.len()], &bytes[..]);
     assert!(
         written[bytes.len()..].iter().all(|&b| b == 0),
@@ -211,7 +230,10 @@ fn gui_clone_drive_to_drive_on_two_real_virtual_drives() {
     );
 
     let mut written = vec![0u8; size as usize];
-    std::fs::File::open(dest.raw()).unwrap().read_exact(&mut written).unwrap();
+    std::fs::File::open(dest.raw())
+        .unwrap()
+        .read_exact(&mut written)
+        .unwrap();
     assert_eq!(&written[..bytes.len()], &bytes[..]);
     assert!(
         written[bytes.len()..].iter().all(|&b| b == 0),

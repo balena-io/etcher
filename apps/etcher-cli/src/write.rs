@@ -4,7 +4,7 @@
 //! Administrator; on macOS it doesn't, since [`etcher_drives`]'s `open_device`
 //! gets an authorized fd for the one target device from `authopen` instead.
 
-use etcher_core::{EtcherError, ErrorCode, Result};
+use etcher_core::{ErrorCode, EtcherError, Result};
 use etcher_drives::{ImageRequirements, WriteSession};
 use etcher_flash::Target;
 

@@ -17,12 +17,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use etcher_core::ipc::{FrameSender, HelperListener, Request as IpcRequest, StreamedImage};
-#[cfg(feature = "gui")]
-use etcher_core::ipc::{CloneDestination, CloneFileWritten};
-use etcher_core::{CHUNK_SIZE, EtcherError, ErrorCode, Event};
 #[cfg(feature = "gui")]
 use etcher_core::CancelToken;
+#[cfg(feature = "gui")]
+use etcher_core::ipc::{CloneDestination, CloneFileWritten};
+use etcher_core::ipc::{FrameSender, HelperListener, Request as IpcRequest, StreamedImage};
+use etcher_core::{CHUNK_SIZE, ErrorCode, EtcherError, Event};
 use etcher_drives::ImageRequirements;
 use etcher_image::Image;
 
@@ -290,7 +290,15 @@ pub fn feed_clone(
     let handle = Handle::default();
     let thread_handle = handle.clone();
     std::thread::spawn(move || {
-        feed_clone_blocking(listener, child, request, log_path, thread_handle, on_connected, on_event);
+        feed_clone_blocking(
+            listener,
+            child,
+            request,
+            log_path,
+            thread_handle,
+            on_connected,
+            on_event,
+        );
     });
     handle
 }
@@ -322,7 +330,9 @@ fn feed_clone_blocking(
         CloneRequestDestination::Drive(_) => None,
     };
     let destination_msg = match &request.destination {
-        CloneRequestDestination::Drive(device) => CloneDestination::Drive { device: device.clone() },
+        CloneRequestDestination::Drive(device) => CloneDestination::Drive {
+            device: device.clone(),
+        },
         CloneRequestDestination::File(_) => {
             let (data_listener, _) = data_setup
                 .as_ref()
@@ -335,16 +345,18 @@ fn feed_clone_blocking(
     };
     let verify = matches!(request.destination, CloneRequestDestination::Drive(_));
 
-    let connected = listener.accept(CONNECT_TIMEOUT, || child.is_running()).and_then(|mut conn| {
-        drop(listener); // deletes the main token file
-        conn.send(&IpcRequest::Clone {
-            source_device: request.source_device.clone(),
-            destination: destination_msg,
-            verify,
-            allow_system: request.allow_system,
-        })?;
-        Ok(conn)
-    });
+    let connected = listener
+        .accept(CONNECT_TIMEOUT, || child.is_running())
+        .and_then(|mut conn| {
+            drop(listener); // deletes the main token file
+            conn.send(&IpcRequest::Clone {
+                source_device: request.source_device.clone(),
+                destination: destination_msg,
+                verify,
+                allow_system: request.allow_system,
+            })?;
+            Ok(conn)
+        });
     let mut conn = match connected {
         Ok(c) => c,
         Err(error) => {
@@ -406,9 +418,16 @@ fn feed_clone_blocking(
 /// giving up silently — harmless (the clone has already been reported
 /// failed by then), just not instant.
 #[cfg(feature = "gui")]
-fn write_remote_file(data_listener: HelperListener, path: PathBuf, handle: Handle, file_error: SourceError) {
+fn write_remote_file(
+    data_listener: HelperListener,
+    path: PathBuf,
+    handle: Handle,
+    file_error: SourceError,
+) {
     let result = (|| -> Result<(), EtcherError> {
-        let data_conn = data_listener.accept(CONNECT_TIMEOUT, || !handle.cancelled.load(Ordering::Relaxed))?;
+        let data_conn = data_listener.accept(CONNECT_TIMEOUT, || {
+            !handle.cancelled.load(Ordering::Relaxed)
+        })?;
         drop(data_listener); // deletes the data connection's own token file
         let ack_writer = data_conn.writer()?;
         let cancel = CancelToken::new();

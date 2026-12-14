@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::{EtcherError, ErrorCode};
+use crate::{ErrorCode, EtcherError};
 
 /// Cheap, cloneable cancellation flag shared between threads.
 #[derive(Clone, Debug, Default)]

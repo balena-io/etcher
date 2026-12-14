@@ -87,7 +87,10 @@ impl DownloadState {
     fn wait_past(&self, position: u64) -> (u64, Option<Result<()>>) {
         let mut progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
         while progress.written <= position && progress.outcome.is_none() {
-            progress = self.changed.wait(progress).unwrap_or_else(|e| e.into_inner());
+            progress = self
+                .changed
+                .wait(progress)
+                .unwrap_or_else(|e| e.into_inner());
         }
         (progress.written, progress.outcome.clone())
     }
@@ -154,7 +157,10 @@ mod tests {
         let writer_path = path.clone();
         let writer_state = state.clone();
         let writer = std::thread::spawn(move || {
-            let mut file = std::fs::OpenOptions::new().append(true).open(&writer_path).unwrap();
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&writer_path)
+                .unwrap();
             for chunk in [b"hello ", b"world!"] {
                 std::thread::sleep(Duration::from_millis(20));
                 file.write_all(chunk).unwrap();

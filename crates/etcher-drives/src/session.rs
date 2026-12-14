@@ -2,7 +2,7 @@
 //! [`check_for_flash`] holds the rules for refusing a drive, shared by the
 //! CLI and the elevated helper, which must not trust whoever asked it to write.
 
-use etcher_core::{EtcherError, ErrorCode, Result};
+use etcher_core::{ErrorCode, EtcherError, Result};
 
 use crate::constraints::{ImageRequirements, Severity, Status, statuses};
 use crate::target::BlockDevice;

@@ -52,7 +52,11 @@ const FILE_SERVER_RETRY_DELAY: Duration = Duration::from_millis(100);
 /// Refuses with [`ErrorCode::Unsupported`] for a SoC with no
 /// [`crate::devices::BootProfile`] (currently [`crate::devices::Soc::Bcm2712`]
 /// — see its doc for why).
-pub fn boot(device: &CmDevice, cancel: &CancelToken, mut on_progress: impl FnMut(BootState)) -> Result<()> {
+pub fn boot(
+    device: &CmDevice,
+    cancel: &CancelToken,
+    mut on_progress: impl FnMut(BootState),
+) -> Result<()> {
     let profile = device.soc.profile().ok_or_else(|| {
         EtcherError::new(
             ErrorCode::Unsupported,
@@ -96,7 +100,10 @@ pub fn boot(device: &CmDevice, cancel: &CancelToken, mut on_progress: impl FnMut
     let nusb_device = open(&reattached)?;
     let mut transport = NusbTransport::open(&nusb_device)?;
     file_server(&mut transport, &blobs, 2, FILE_SERVER_RETRY_DELAY, |step| {
-        on_progress(BootState::ServingFiles { step, last_step: profile.last_step });
+        on_progress(BootState::ServingFiles {
+            step,
+            last_step: profile.last_step,
+        });
     })?;
 
     on_progress(BootState::Done);
@@ -104,7 +111,9 @@ pub fn boot(device: &CmDevice, cancel: &CancelToken, mut on_progress: impl FnMut
 }
 
 fn open(info: &nusb::DeviceInfo) -> Result<nusb::Device> {
-    info.open().wait().map_err(|err| open_err("opening device", err))
+    info.open()
+        .wait()
+        .map_err(|err| open_err("opening device", err))
 }
 
 /// Polls [`scan::scan`] for a device at `port_key` that has reattached

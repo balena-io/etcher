@@ -103,7 +103,10 @@ fn latest_release_tag() -> Result<String> {
 }
 
 fn blob_url(tag: &str, blob: &LazyBlob) -> String {
-    format!("https://github.com/balena-io/etcher/releases/download/{tag}/{}", blob.filename)
+    format!(
+        "https://github.com/balena-io/etcher/releases/download/{tag}/{}",
+        blob.filename
+    )
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -142,10 +145,9 @@ fn download(url: &str) -> Result<Vec<u8>> {
         .http_status_as_error(false)
         .build()
         .into();
-    let response = agent
-        .get(url)
-        .call()
-        .map_err(|err| EtcherError::new(ErrorCode::Unreachable, format!("downloading {url}: {err}")))?;
+    let response = agent.get(url).call().map_err(|err| {
+        EtcherError::new(ErrorCode::Unreachable, format!("downloading {url}: {err}"))
+    })?;
     if !response.status().is_success() {
         return Err(EtcherError::new(
             ErrorCode::Unreachable,
@@ -257,7 +259,9 @@ mod tests {
         for blob in LAZY_BLOBS {
             assert_eq!(blob.sha256.len(), 64, "{}", blob.filename);
             assert!(
-                blob.sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                blob.sha256
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
                 "{}",
                 blob.filename
             );
@@ -267,7 +271,10 @@ mod tests {
     #[test]
     fn blob_url_is_scoped_to_this_projects_own_releases() {
         let url = blob_url("v9.9.9", &LAZY_BLOBS[0]);
-        assert_eq!(url, "https://github.com/balena-io/etcher/releases/download/v9.9.9/kernel.img");
+        assert_eq!(
+            url,
+            "https://github.com/balena-io/etcher/releases/download/v9.9.9/kernel.img"
+        );
     }
 
     /// Real network access, run manually: `cargo test -p etcher-usbboot

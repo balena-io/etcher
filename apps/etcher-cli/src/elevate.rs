@@ -23,7 +23,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use etcher_core::{EtcherError, ErrorCode, Result};
+use etcher_core::{ErrorCode, EtcherError, Result};
 
 /// A helper started in the background must connect within this time.
 const DETACHED_START: Duration = Duration::from_secs(30);
@@ -317,7 +317,10 @@ mod tests {
                 format!(
                     "{}:{}",
                     dir.display(),
-                    original_path.as_deref().unwrap_or_default().to_string_lossy()
+                    original_path
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_string_lossy()
                 ),
             );
         };

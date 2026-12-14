@@ -26,7 +26,9 @@ pub fn begin(
     std::thread::spawn(move || {
         let result = (|| -> Result<(), EtcherError> {
             let destination = match destination {
-                CloneDestinationKind::Drive(dest) => CloneRequestDestination::Drive(dest.drive.device),
+                CloneDestinationKind::Drive(dest) => {
+                    CloneRequestDestination::Drive(dest.drive.device)
+                }
                 CloneDestinationKind::File(path) => CloneRequestDestination::File(path),
             };
 

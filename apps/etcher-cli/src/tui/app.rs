@@ -699,7 +699,10 @@ impl App {
                     UpdateApply::Applying { status } => format!("updating… {status} "),
                     UpdateApply::Failed(message) => format!("update failed: {message} "),
                     UpdateApply::Idle if self.can_self_update() => {
-                        format!("update available: v{} (press u to install) ", notice.version)
+                        format!(
+                            "update available: v{} (press u to install) ",
+                            notice.version
+                        )
                     }
                     UpdateApply::Idle => format!("update available: v{} ", notice.version),
                 };
@@ -993,7 +996,10 @@ impl App {
             doc.detail("Image", s.metadata.name.clone());
         }
         if let Some(s) = &summary {
-            doc.detail(if drives.len() == 1 { "Drive" } else { "Drives" }, s.clone());
+            doc.detail(
+                if drives.len() == 1 { "Drive" } else { "Drives" },
+                s.clone(),
+            );
         }
         if self.image.is_some() || summary.is_some() {
             doc.blank();
@@ -1165,5 +1171,4 @@ mod tests {
         app.on_key(key(KeyCode::Up));
         assert!(app.step == Step::Action, "↑ belongs to the step now");
     }
-
 }

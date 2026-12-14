@@ -1,7 +1,7 @@
 //! Linux drive listing from `lsblk --json`, as `drivelist` does on Linux.
 //! Handles both newer lsblk (typed JSON) and older lsblk (everything as strings).
 
-use etcher_core::{EtcherError, ErrorCode, Result};
+use etcher_core::{ErrorCode, EtcherError, Result};
 use serde_json::Value;
 
 use crate::{Drive, Mountpoint};
@@ -215,7 +215,8 @@ fn to_drive(dev: &Value) -> Option<Drive> {
         // nbd-backed root is virtual too, and must not lose that protection
         // just because `ETCHER_ALLOW_VIRTUAL_DRIVES` makes virtual drives
         // visible at all.
-        is_system: has_system_mount || (!is_virtual && !(removable || hotplug || is_usb || is_card)),
+        is_system: has_system_mount
+            || (!is_virtual && !(removable || hotplug || is_usb || is_card)),
         is_read_only: bool_field(dev, "ro"),
         is_removable: removable || hotplug,
         is_usb,
