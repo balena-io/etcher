@@ -69,9 +69,14 @@ runs:
         done
 
     # ---------------------------------------------------------------------
-    # Linux: .deb (cargo-deb) + .rpm (cargo-generate-rpm) + an AppImage
-    # (linuxdeploy). All three ship the one binary built above, so they all
-    # get the CLI, the terminal UI, and `etcher gui`.
+    # Linux: .deb (cargo-deb) + .rpm (cargo-generate-rpm). Both ship the one
+    # binary built above, so they both get the CLI, the terminal UI, and
+    # `etcher gui`.
+    #
+    # An AppImage (via linuxdeploy) used to be built here too; removed while
+    # it's in doubt whether linuxdeploy's output even works correctly for
+    # this binary — reintroduce once that's actually verified, rather than
+    # ship an unverified artifact.
     # ---------------------------------------------------------------------
     - name: Install Linux packaging tools
       if: runner.os == 'Linux'
@@ -88,43 +93,6 @@ runs:
       if: runner.os == 'Linux'
       shell: bash
       run: cargo generate-rpm -p apps/etcher-cli
-
-    - name: Build AppImage
-      if: runner.os == 'Linux'
-      shell: bash
-      env:
-        VERSION: ${{ steps.version.outputs.version }}
-      run: |
-        set -euo pipefail
-
-        APPDIR="${RUNNER_TEMP}/AppDir"
-        rm -rf "${APPDIR}"
-        mkdir -p "${APPDIR}/usr/bin" "${APPDIR}/usr/share/applications" "${APPDIR}/usr/share/icons/hicolor/256x256/apps"
-        cp target/release/etcher "${APPDIR}/usr/bin/etcher"
-        cp assets/gui/linux/io.balena.etcher.desktop "${APPDIR}/usr/share/applications/io.balena.etcher.desktop"
-        cp assets/gui/linux/io.balena.etcher.desktop "${APPDIR}/io.balena.etcher.desktop"
-        cp assets/iconset/256x256.png "${APPDIR}/usr/share/icons/hicolor/256x256/apps/io.balena.etcher.png"
-        cp assets/iconset/256x256.png "${APPDIR}/io.balena.etcher.png"
-
-        TOOLS="${RUNNER_TEMP}/appimage-tools"
-        mkdir -p "${TOOLS}"
-        curl -fsSL -o "${TOOLS}/linuxdeploy" \
-          https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-        curl -fsSL -o "${TOOLS}/linuxdeploy-plugin-appimage" \
-          https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage
-        chmod +x "${TOOLS}/linuxdeploy" "${TOOLS}/linuxdeploy-plugin-appimage"
-        export PATH="${TOOLS}:${PATH}"
-        # GitHub-hosted Linux runners have no FUSE, so these AppImage tools
-        # can't mount themselves; run each by self-extracting instead.
-        export APPIMAGE_EXTRACT_AND_RUN=1
-
-        ( cd "${RUNNER_TEMP}" && linuxdeploy \
-            --appdir "${APPDIR}" \
-            --desktop-file "${APPDIR}/io.balena.etcher.desktop" \
-            --icon-file "${APPDIR}/io.balena.etcher.png" \
-            --output appimage )
-
-        mv "${RUNNER_TEMP}"/Etcher*.AppImage "Etcher-${VERSION}-x64.AppImage"
 
     # ---------------------------------------------------------------------
     # Windows: .msi via cargo-wix, then DigiCert-signed (same signing
@@ -523,7 +491,7 @@ runs:
           PLATFORM=Linux
           SHA256SUM_BIN=sha256sum
           find target/debian target/generate-rpm . -maxdepth 1 -type f \( \
-            -iname "*.deb" -o -iname "*.rpm" -o -iname "*.AppImage" \
+            -iname "*.deb" -o -iname "*.rpm" \
           \) -exec cp '{}' dist/ \; 2>/dev/null || true
 
         elif [[ "${RUNNER_OS}" == macOS ]]; then
