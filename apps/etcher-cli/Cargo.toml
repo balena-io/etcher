@@ -122,6 +122,7 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", optional = true, features = [
     "Win32_Foundation",
+    "Win32_System_Console",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Shell",
