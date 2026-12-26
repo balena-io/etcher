@@ -110,7 +110,6 @@ export function SettingsModal({ toggleModal }: SettingsModalProps) {
 					return (
 						<Flex key={setting.name} mb={14}>
 							<Checkbox
-								toggle
 								tabIndex={6 + i}
 								label={setting.label}
 								checked={currentSettings[setting.name]}
