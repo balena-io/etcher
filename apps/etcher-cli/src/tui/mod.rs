@@ -77,6 +77,16 @@ pub fn run(image: Option<PathBuf>, json: bool) -> Result<Exit> {
             "the terminal UI needs a terminal (and no --json); scripts should use the other commands",
         ));
     }
+    // Same consent question the CLI asks, and the same shared function
+    // (both read stdin/stdout directly, before ratatui ever touches the
+    // terminal) — a no-op if a flag/env var/earlier run already decided.
+    // Stdin is already confirmed to be a real terminal by the guard above.
+    if !crate::telemetry::is_decided() {
+        crate::telemetry::prompt_consent_interactively();
+    }
+    crate::telemetry::record(crate::telemetry::Event::AppStarted {
+        frontend: crate::telemetry::Frontend::Tui,
+    });
     let (tx, rx) = mpsc::channel();
     spawn_update_check(tx.clone());
     let mut app = app::App::new(tx);

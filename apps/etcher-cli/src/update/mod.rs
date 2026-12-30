@@ -171,78 +171,25 @@ fn write_cache(latest_tag: &str) {
     }
 }
 
-/// Whether the persisted toggle has update checking on — `true` if the
-/// config file is missing, unreadable or malformed (the same "default on,
-/// fail open to the previous behavior" stance as every other fail-silent
-/// path here, just failing towards "still checks" rather than towards
-/// "gives up"). Doesn't look at `ETCHER_DISABLE_UPDATE_CHECK` — that's a
-/// separate, env-only override `check()` applies on top of this.
+/// Whether the persisted toggle has update checking on — see
+/// `crate::settings`'s own doc for the fail-open-per-field stance (this one
+/// defaults to `true`: checking is the existing behavior, keep it unless
+/// the user turns it off). Doesn't look at `ETCHER_DISABLE_UPDATE_CHECK` —
+/// that's a separate, env-only override `check()` applies on top of this.
 pub fn is_check_enabled() -> bool {
-    std::fs::read_to_string(config_path())
-        .ok()
-        .and_then(|data| serde_json::from_str::<Config>(&data).ok())
-        .map(|config| config.update_check_enabled)
-        .unwrap_or(true)
+    crate::settings::read().update_check_enabled
 }
 
 /// Persists the toggle. Read back by [`is_check_enabled`] (and so by every
 /// later `spawn_check`, in this process or a future one) and by the GUI's
-/// Settings panel the next time it opens. A write failure is swallowed, the
-/// same fail-silent stance as the rest of this module — the toggle just
-/// reverts to "on" next launch rather than erroring the GUI.
+/// Settings panel the next time it opens.
 ///
 /// Only the GUI's Settings panel calls this (no settings screen exists in
 /// the terminal UI or the one-shot CLI commands — see the module doc); a
 /// plain CLI/TUI-only build never calls it, hence the `cfg_attr` below.
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn set_check_enabled(enabled: bool) {
-    let config = Config {
-        update_check_enabled: enabled,
-    };
-    if let Ok(json) = serde_json::to_string_pretty(&config) {
-        if let Some(dir) = config_path().parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(config_path(), json);
-    }
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Config {
-    update_check_enabled: bool,
-}
-
-fn config_path() -> std::path::PathBuf {
-    config_dir().join("config.json")
-}
-
-/// A real, persisted-across-reboots config directory, unlike the cache's
-/// plain `$TMPDIR` (which a reboot or routine cleanup can clear — fine for
-/// a 24h cache, not for a setting the user deliberately chose). Hand-rolled
-/// rather than pulling in a `dirs`-style crate for one path: Etcher's own
-/// convention, one function per platform family, same spirit as
-/// `tui::log_path`'s plain `$TMPDIR` join elsewhere in this crate.
-fn config_dir() -> std::path::PathBuf {
-    if cfg!(target_os = "macos") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return std::path::PathBuf::from(home).join("Library/Application Support/Etcher");
-        }
-    } else if cfg!(windows) {
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            return std::path::PathBuf::from(appdata).join("Etcher");
-        }
-    } else {
-        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-            return std::path::PathBuf::from(xdg).join("etcher");
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            return std::path::PathBuf::from(home).join(".config/etcher");
-        }
-    }
-    // No usable home/profile dir (an unusual, locked-down environment): fall
-    // back to the temp dir rather than panicking or erroring — this is only
-    // ever consulted for an optional, fail-open toggle.
-    std::env::temp_dir().join("etcher-config")
+    crate::settings::write(|s| s.update_check_enabled = enabled);
 }
 
 #[cfg(test)]

@@ -57,8 +57,28 @@ fn skip_under_cross() -> bool {
     std::env::var_os("CROSS_RUNNER").is_some()
 }
 
+/// A fresh, never-reused directory per invocation — otherwise every test
+/// here would read and write the real developer machine's actual Etcher
+/// settings file (`telemetry_decided`/`telemetry_enabled` included), since
+/// nothing else isolates it the way `settings.rs`'s own unit tests do. Left
+/// on disk deliberately (this is a test binary, not a long-running
+/// process): a `tempfile::TempDir` tied to this function's return value
+/// would delete itself before the child process this env var is handed to
+/// has even started.
+fn isolated_config_dir() -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("etcher-cli-test-config-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 fn etcher_cmd() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_etcher"))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_etcher"));
+    cmd.env("ETCHER_CONFIG_DIR", isolated_config_dir());
+    cmd
 }
 
 fn etcher(args: &[&str]) -> Output {

@@ -192,6 +192,33 @@ runs:
       run: cargo build --release -p etcher-cli --features gui
       env:
         ETCHER_USBBOOT_DRIVER_DIR: ${{ runner.os == 'Windows' && steps.usbboot_driver.outputs.driverDir || '' }}
+        # Baked in at compile time (`option_env!`, apps/etcher-cli/src/
+        # telemetry/mod.rs) — a dev build never has this set, so it's a
+        # guaranteed no-op there regardless of the (also off-by-default)
+        # persisted setting. Hardcoded, not a GitHub secret, by the user's
+        # direct instruction (2026-12-30: reuse the old Electron app's own
+        # value, the same way as ETCHER_ANALYTICS_URL/PROJECT below) — the
+        # old app's own publish step (master's `.github/actions/publish/
+        # action.yml`) hardcoded this exact value as `SENTRY_TOKEN`, right
+        # next to its `AMPLITUDE_TOKEN`, rather than reading it from the
+        # secrets store. A Sentry DSN is a publishable client key, not a
+        # secret to protect the way SM_CLIENT_CERT_PASSWORD above is.
+        ETCHER_SENTRY_DSN: "https://739bbcfc0ba4481481138d3fc831136d@o95242.ingest.sentry.io/4504451487301632"
+        # Usage counts (not crashes — see `telemetry`'s module doc for why
+        # they're a separate destination) go to balena's Amplitude proxy
+        # instead of Sentry. Hardcoded, not a GitHub secret, by the user's
+        # direct instruction (2026-12-29: "use the same secrets as the old
+        # etcher version") — the old Electron app's own publish step
+        # hardcoded these exact two values the same way, right next to its
+        # SENTRY_TOKEN line, rather than reading them from the secrets store:
+        #   SENTRY_TOKEN: https://739bbcfc0ba4481481138d3fc831136d@o95242.ingest.sentry.io/4504451487301632
+        #   AMPLITUDE_TOKEN: 'balena-etcher'
+        # `data.balena-cloud.com` was likewise a literal in that app's own
+        # source (`lib/gui/app/modules/analytics.ts`'s `endpoint` field),
+        # never configurable via an env var there either — so there is
+        # nothing to add to this repo's GitHub secrets for either of these.
+        ETCHER_ANALYTICS_URL: "https://data.balena-cloud.com/amplitude/2/httpapi"
+        ETCHER_ANALYTICS_PROJECT: "balena-etcher"
 
     # macOS: one runner (Apple Silicon) cross-compiles both architectures
     # instead of running the job on two separate runners (an Intel one and
@@ -208,6 +235,13 @@ runs:
         for target in aarch64-apple-darwin x86_64-apple-darwin; do
           cargo build --release -p etcher-cli --features gui --target "${target}"
         done
+      env:
+        # Same literal values as the other `cargo build --release` step's
+        # own comment explains — not GitHub secrets, matching the old
+        # Electron app's own hardcoded SENTRY_TOKEN/AMPLITUDE_TOKEN/endpoint.
+        ETCHER_SENTRY_DSN: "https://739bbcfc0ba4481481138d3fc831136d@o95242.ingest.sentry.io/4504451487301632"
+        ETCHER_ANALYTICS_URL: "https://data.balena-cloud.com/amplitude/2/httpapi"
+        ETCHER_ANALYTICS_PROJECT: "balena-etcher"
 
     # ---------------------------------------------------------------------
     # Linux: .deb (cargo-deb) + .rpm (cargo-generate-rpm). Both ship the one

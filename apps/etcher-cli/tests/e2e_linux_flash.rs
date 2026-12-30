@@ -42,10 +42,23 @@ fn fixture(rel: &str) -> PathBuf {
         .join(rel)
 }
 
+/// See `tests/cli.rs`'s own copy of this function for why: without it, this
+/// writes to the real developer machine's actual Etcher settings file.
+fn isolated_config_dir() -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("etcher-cli-test-config-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 fn etcher(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_etcher"))
         .args(args)
         .env("ETCHER_ALLOW_VIRTUAL_DRIVES", "1")
+        .env("ETCHER_CONFIG_DIR", isolated_config_dir())
         // Agents run without a TTY: nothing may prompt.
         .stdin(Stdio::null())
         .output()

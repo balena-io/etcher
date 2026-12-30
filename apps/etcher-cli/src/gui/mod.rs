@@ -344,9 +344,10 @@ enum Modal {
     /// `large_enum_variant`).
     ConfirmClone(Box<ConfirmCloneState>),
     /// The gear icon's panel (see the module doc's "Settings panel" note).
-    /// No extra state here: the one real toggle lives on `App` itself
-    /// (`settings_error_reporting`, so it survives this modal closing), and
-    /// the trim toggle is a disabled constant with nothing to track.
+    /// No extra state here: the two real toggles live on `App` itself
+    /// (`settings_error_reporting`, `settings_update_check`, so they
+    /// survive this modal closing), and the trim toggle is a disabled
+    /// constant with nothing to track.
     Settings,
     /// A dismissible error popup — per the user's direct instruction
     /// (2026-12-08): a failed URL download used to only set `image_error`,
@@ -357,6 +358,14 @@ enum Modal {
     /// validation feedback shown *while that modal is still open*, not
     /// this, which fires later, after it's already closed.
     Alert(String),
+    /// First-run consent question, shown once (and once only, per the
+    /// user's direct instruction, 2026-12-29: ask until a decision is
+    /// actually taken, then never again, same as the CLI's and TUI's own
+    /// prompt) — see `App::new`, which only ever sets this when
+    /// `crate::telemetry::is_decided()` is still false. No "later"/dismiss
+    /// option: the two buttons both call `crate::telemetry::decide`, which
+    /// is what actually closes this.
+    TelemetryConsent,
 }
 
 /// A clone's destination, once picked: either another drive (erased, same
@@ -535,11 +544,11 @@ pub struct App {
     /// rect by hand (which would silently go stale the next time spacing
     /// here changes, unlike each button's own `Response::hovered()`).
     other_source_hovered: bool,
-    /// The settings panel's "Anonymously report errors to balena.io"
-    /// toggle. Purely cosmetic — see the module doc's "Settings panel"
-    /// note — kept here only so flipping it, then reopening the panel,
-    /// doesn't look like it silently reset itself. Never read anywhere
-    /// else, never persisted to disk.
+    /// The settings panel's "Report crashes and usage to balena.io"
+    /// toggle — real, unlike its old cosmetic-only state: backed by
+    /// `crate::telemetry::is_enabled`/`set_enabled`, the same persisted
+    /// config file `settings_update_check` already uses. Off by default
+    /// (opt-in, not opt-out — see `telemetry`'s module doc for why).
     settings_error_reporting: bool,
     /// The settings panel's "Automatically check for updates" toggle —
     /// unlike the two above, this one is real: backed by
@@ -593,7 +602,7 @@ impl App {
             elevated: None,
             last_write_speed: None,
             other_source_hovered: false,
-            settings_error_reporting: false,
+            settings_error_reporting: crate::telemetry::is_enabled(),
             settings_update_check: crate::update::is_check_enabled(),
             update_notice: None,
             update_apply: UpdateApply::Idle,
@@ -628,6 +637,9 @@ impl App {
         app.auto_boot_usbboot = auto_boot_usbboot;
         if let Some(path) = initial_image {
             app.open_initial_image(path);
+        }
+        if !crate::telemetry::is_decided() {
+            app.modal = Modal::TelemetryConsent;
         }
         app
     }
@@ -1616,6 +1628,7 @@ impl eframe::App for App {
         self.render_confirm_clone(ui.ctx());
         self.render_settings(ui.ctx());
         self.render_alert(ui.ctx());
+        self.render_telemetry_consent(ui.ctx());
         // A running flash emits progress on its own schedule; repaint often
         // enough that the bar/percentage (or the Authorising spinner) look
         // live. `booting_usbboot`'s own spinner/status needs the same
@@ -3385,9 +3398,10 @@ impl App {
     /// The gear icon's panel (`settings.tsx`'s `SettingsModal`): two toggle
     /// rows, then a GitHub icon + version link, then "OK" pinned near the
     /// bottom of the same near-fullscreen modal every other screen here
-    /// uses. See the module doc's "Settings panel" note for what each
-    /// toggle actually means in Etcher (neither is wired to a real Etcher
-    /// setting the way its real-Etcher counterpart is).
+    /// uses. Unlike real Etcher's (opt-out, on by default), the reporting
+    /// toggle here is opt-in and off by default — see
+    /// `crate::telemetry`'s module doc for why and for exactly what it
+    /// sends.
     fn render_settings(&mut self, ctx: &egui::Context) {
         if !matches!(self.modal, Modal::Settings) {
             return;
@@ -3406,17 +3420,28 @@ impl App {
             .show(ctx, |ui| {
                 apply_modal_visuals(ui);
                 hold_modal_size(ui);
-                // `settings.errorReporting`, `i18n/en.ts` — a pure UI toggle,
-                // see the module doc: Etcher has no error-reporting system
-                // for this to turn on or off.
+                // Real `crate::telemetry` toggle (see this fn's own doc):
+                // off by default, unlike real Etcher's `settings.
+                // errorReporting`.
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.horizontal(|ui| {
                     toggle_switch(ui, &mut error_reporting);
                     ui.add_space(12.0);
                     ui.label(
-                        egui::RichText::new("Anonymously report errors to balena.io")
+                        egui::RichText::new("Report crashes and anonymous usage to balena.io")
                             .color(palette::TEXT_ON_LIGHT),
                     );
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0 + 12.0); // lines up under the label above, not the toggle
+                    ui.add(egui::Hyperlink::from_label_and_url(
+                        egui::RichText::new("Privacy policy")
+                            .color(palette::LINK)
+                            .underline()
+                            .size(12.0),
+                        "https://www.balena.io/privacy-policy",
+                    ));
                 });
                 // `settings.tsx`'s own `mb={14}` on each toggle row.
                 ui.add_space(14.0);
@@ -3500,7 +3525,10 @@ impl App {
                 });
             });
 
-        self.settings_error_reporting = error_reporting;
+        if error_reporting != self.settings_error_reporting {
+            self.settings_error_reporting = error_reporting;
+            crate::telemetry::set_enabled(error_reporting);
+        }
         if update_check != self.settings_update_check {
             self.settings_update_check = update_check;
             crate::update::set_check_enabled(update_check);
@@ -3555,6 +3583,70 @@ impl App {
             });
 
         if close {
+            self.modal = Modal::None;
+        }
+    }
+
+    /// First-run consent question (see [`Modal::TelemetryConsent`]'s own
+    /// doc) — same two destinations/opt-in framing as `render_settings`'s
+    /// toggle, just asked once up front instead of left to be found in the
+    /// Settings panel. Deliberately no dismiss/"ask me later": either
+    /// button decides, and nothing else closes this modal.
+    fn render_telemetry_consent(&mut self, ctx: &egui::Context) {
+        if !matches!(self.modal, Modal::TelemetryConsent) {
+            return;
+        }
+        let mut decision = None;
+        egui::Window::new("Telemetry")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .frame(modal_frame())
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                apply_modal_visuals(ui);
+                ui.set_max_width(420.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new("Help improve Etcher?")
+                            .size(20.0)
+                            .strong()
+                            .color(palette::TEXT_ON_LIGHT),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "Etcher can send crash reports and anonymous usage counts (which \
+                             front end, whether a flash succeeded) to balena.io. Off unless \
+                             you say yes — change this anytime in Settings.",
+                        )
+                        .color(palette::TEXT_ON_LIGHT),
+                    );
+                    ui.add_space(4.0);
+                    ui.add(egui::Hyperlink::from_label_and_url(
+                        egui::RichText::new("Privacy policy")
+                            .color(palette::LINK)
+                            .underline()
+                            .size(12.0),
+                        "https://www.balena.io/privacy-policy",
+                    ));
+                    ui.add_space(16.0);
+                    ui.horizontal(|ui| {
+                        if modal_button(ui, "No thanks", false, true, 0.0).clicked() {
+                            decision = Some(false);
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if modal_button(ui, "Enable", true, true, 0.0).clicked() {
+                                decision = Some(true);
+                            }
+                        });
+                    });
+                });
+            });
+
+        if let Some(enabled) = decision {
+            crate::telemetry::decide(enabled);
+            self.settings_error_reporting = enabled;
             self.modal = Modal::None;
         }
     }
@@ -5093,6 +5185,9 @@ pub fn has_started() -> bool {
 /// 800×480, not resizable — Etcher's own fixed size (`settings.ts`'s
 /// `DEFAULT_WIDTH`/`DEFAULT_HEIGHT`), confirmed from a real build.
 pub fn run(image: Option<PathBuf>, auto_boot_usbboot: bool) -> Result<Exit> {
+    crate::telemetry::record(crate::telemetry::Event::AppStarted {
+        frontend: crate::telemetry::Frontend::Gui,
+    });
     #[cfg(windows)]
     free_own_console();
     // Must happen before `eframe::run_native` (see `macos_url`'s module

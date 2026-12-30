@@ -37,6 +37,11 @@ etcher-usbboot = { path = "crates/etcher-usbboot" }
 bzip2 = "0.6"
 clap = { version = "4.6", features = ["derive"] }
 crossbeam-channel = "0.5"
+# Already in the dependency tree transitively (`tempfile`, among others);
+# pinned here so `telemetry`'s event ids can use it directly instead of
+# hand-rolling randomness or pulling in a heavier `uuid`/`rand` dependency
+# this workspace doesn't otherwise need.
+fastrand = "2.5"
 flate2 = "1.1"
 indicatif = "0.18"
 liblzma = { version = "0.4", features = ["static"] }

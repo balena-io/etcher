@@ -67,6 +67,9 @@ eframe = { version = "0.37", optional = true, default-features = false, features
     "x11",
 ] }
 egui = { version = "0.37", optional = true }
+# Telemetry event ids (apps/etcher-cli/src/telemetry): see the workspace
+# Cargo.toml's own comment on this dependency.
+fastrand.workspace = true
 # Only for its SVG image loader (`install_image_loaders`, backed by `resvg`):
 # egui itself can't rasterize the real Etcher/FontAwesome SVG assets this
 # embeds without it.

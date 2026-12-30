@@ -11,6 +11,8 @@ mod fmt;
 mod gui;
 mod helper;
 mod human;
+mod settings;
+mod telemetry;
 #[cfg(feature = "tui")]
 mod tui;
 mod update;
@@ -41,9 +43,24 @@ struct Cli {
     #[arg(short, long, action = ArgAction::Count, global = true)]
     verbose: u8,
 
+    /// Answer the crash/usage reporting consent question once and for all,
+    /// non-interactively — same effect as `etcher telemetry on|off`, or
+    /// answering whichever front end's own prompt/dialog would otherwise
+    /// show (see `telemetry::apply_startup_consent`). `ETCHER_TELEMETRY_
+    /// CONSENT` is the env var equivalent, for a script that would rather
+    /// not add a flag.
+    #[arg(long, global = true, value_enum)]
+    telemetry: Option<TelemetryConsentArg>,
+
     /// Without a command, `etcher` opens the terminal UI (in a terminal only).
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum TelemetryConsentArg {
+    On,
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -85,6 +102,13 @@ enum Command {
         /// Actually install the update, if one is available.
         #[arg(short = 'y', long)]
         yes: bool,
+    },
+    /// Turn crash/usage reporting to balena.io on or off, or show its
+    /// current state — see `telemetry`'s module doc for exactly what that
+    /// means and what's sent. Off by default; never prompts.
+    Telemetry {
+        #[command(subcommand)]
+        command: TelemetryCommand,
     },
     /// Open the interactive terminal UI (what `etcher` alone does in a terminal).
     #[cfg(feature = "tui")]
@@ -161,6 +185,23 @@ enum ImageCommand {
         /// Image file (raw, .gz, .bz2, .xz, .zst, .zip, or nested).
         source: PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+enum TelemetryCommand {
+    /// Turn crash/usage reporting on. Opt-in, so this is the only thing
+    /// that ever does.
+    On,
+    /// Turn crash/usage reporting off.
+    Off,
+    /// Show whether it's currently on, and why if an env var is overriding
+    /// the persisted setting.
+    Status,
+    /// Deliberately panic, to check a crash report actually reaches the
+    /// configured Sentry destination end to end. Debug builds only — never
+    /// compiled into a release binary.
+    #[cfg(debug_assertions)]
+    TestCrash,
 }
 
 #[derive(Subcommand)]
@@ -264,12 +305,30 @@ impl From<ErrorCode> for Exit {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // The elevated helper never gets telemetry: it runs as root (Linux/
+    // Windows) and can't see the invoking user's own consent setting
+    // (`pkexec` strips the environment, and it doesn't share the invoking
+    // user's config directory either) — see `telemetry`'s module doc.
+    if !matches!(cli.command, Some(Command::Helper { .. })) {
+        telemetry::apply_startup_consent(
+            cli.telemetry.map(|t| matches!(t, TelemetryConsentArg::On)),
+            cli.json,
+        );
+        telemetry::init();
+        telemetry::install_panic_hook();
+    }
     // Spawned before the real command runs, read back only just before exit
     // (see `notify_update`): one-shot commands are never slowed down or
     // changed by this, and `--json` never sees it at all — stdout's NDJSON/
     // single-object contract stays untouched either way.
     let update_check = (!cli.json).then(|| update::spawn_check(env!("CARGO_PKG_VERSION")));
     let exit = run(&cli);
+    // Most real usage never touches a long-lived UI (`tui`/`gui`): a plain
+    // `etcher flash`/`clone`/`usbboot` records its usage event and then
+    // returns from `run` almost immediately, well before a background
+    // thread started by `telemetry::record` would otherwise get scheduled —
+    // so without this, those events are lost silently almost every time.
+    telemetry::flush(std::time::Duration::from_secs(2));
     if let Some(rx) = update_check {
         notify_update(rx);
     }
@@ -288,6 +347,38 @@ fn run(cli: &Cli) -> ExitCode {
     };
     init_logging(cli.verbose, log_file.as_deref());
 
+    // `Tui`/`Gui` report their own `AppStarted` from inside `tui::run`/
+    // `gui::run` (also the entry point from `no_command`'s double-click
+    // path, which never reaches this match at all); `Helper` and
+    // `Telemetry` aren't really "using" Etcher, so neither reports one.
+    if !matches!(command, Command::Helper { .. } | Command::Telemetry { .. }) {
+        #[cfg(feature = "tui")]
+        let is_tui = matches!(command, Command::Tui { .. });
+        #[cfg(not(feature = "tui"))]
+        let is_tui = false;
+        #[cfg(feature = "gui")]
+        let is_gui = matches!(command, Command::Gui { .. });
+        #[cfg(not(feature = "gui"))]
+        let is_gui = false;
+        if !is_tui && !is_gui {
+            // Only a real CLI command reaches here (`Tui`/`Gui` ask through
+            // their own prompt/dialog instead — see `tui::run`/`gui::App`).
+            // Prompts only when nothing already settled it (a flag, an env
+            // var) and there's an actual terminal to ask on; `--json` is
+            // never prompted, even run by hand from a real terminal —
+            // `main`'s `apply_startup_consent` already accepted it for this
+            // session only (see that fn's own doc). A script/agent with no
+            // TTY and no `--json` (unusual, but possible) is left undecided
+            // rather than blocked on a prompt that will never get an answer.
+            if !telemetry::is_decided() && !cli.json && std::io::stdin().is_terminal() {
+                telemetry::prompt_consent_interactively();
+            }
+            telemetry::record(telemetry::Event::AppStarted {
+                frontend: telemetry::Frontend::Cli,
+            });
+        }
+    }
+
     let result = match command {
         Command::Image {
             command: ImageCommand::Inspect { source },
@@ -305,6 +396,7 @@ fn run(cli: &Cli) -> ExitCode {
         Command::Clone(args) => run_clone(args, cli.json),
         Command::Schema => schema(),
         Command::Update { yes } => run_update(*yes, cli.json),
+        Command::Telemetry { command } => run_telemetry(command, cli.json),
         #[cfg(feature = "tui")]
         Command::Tui { image } => tui::run(image.clone(), cli.json),
         #[cfg(feature = "gui")]
@@ -659,19 +751,22 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
         // Held only for its `Drop`, never read.
         Streaming(#[allow(dead_code)] etcher_image::StreamingDownload),
     }
-    let (image, _opened) = match etcher_image::resolve_source(&args.source.to_string_lossy())? {
-        SourceInput::Path(path) => (Image::open(&path)?, Opened::Local),
-        SourceInput::Url(request) => {
-            let events = match &json_events {
-                Some(sink) => sink.clone(),
-                None => Arc::new(human::StagePrinter::new()),
-            };
-            let download = etcher_image::fetch_streaming(&request, events, &cancel)?;
-            let image =
-                Image::open_growing(&download.path, download.state.clone(), download.total)?;
-            (image, Opened::Streaming(download))
-        }
-    };
+    let (image, _opened, telemetry_source) =
+        match etcher_image::resolve_source(&args.source.to_string_lossy())? {
+            SourceInput::Path(path) => {
+                (Image::open(&path)?, Opened::Local, telemetry::Source::File)
+            }
+            SourceInput::Url(request) => {
+                let events = match &json_events {
+                    Some(sink) => sink.clone(),
+                    None => Arc::new(human::StagePrinter::new()),
+                };
+                let download = etcher_image::fetch_streaming(&request, events, &cancel)?;
+                let image =
+                    Image::open_growing(&download.path, download.state.clone(), download.total)?;
+                (image, Opened::Streaming(download), telemetry::Source::Url)
+            }
+        };
 
     #[cfg(feature = "usbboot")]
     let (usbboot_targets, rest): (Vec<&PathBuf>, Vec<&PathBuf>) = args
@@ -738,7 +833,9 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
         verify: !args.no_verify,
         ..FlashOptions::default()
     };
-    write_source(
+    let targets = (devices.len() + files.len()) as u32;
+    let verify = options.verify;
+    let result = write_source(
         source,
         &requirements,
         &devices,
@@ -748,7 +845,40 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
         json_events,
         args.allow_system_drive,
         &cancel,
-    )
+    );
+    telemetry::record(telemetry::Event::FlashFinished {
+        outcome: telemetry_outcome(&result),
+        source: telemetry_source,
+        targets,
+        verify,
+    });
+    result
+}
+
+/// Maps a front end's own `Result<Exit, EtcherError>` to a telemetry
+/// outcome: `Ok` (including `Exit::Cancelled`, since a cancelled flash
+/// still returns `Ok` here — see `Exit`'s own variants) is success unless
+/// the exit itself says otherwise, and any `Err` reports its `ErrorCode`'s
+/// `Debug` name only, never the human message that goes with it (see
+/// `telemetry::Outcome::Failed`'s own doc for why).
+fn telemetry_outcome(result: &Result<Exit, EtcherError>) -> telemetry::Outcome {
+    match result {
+        Ok(Exit::Success) => telemetry::Outcome::Success,
+        Ok(Exit::Cancelled) => telemetry::Outcome::Cancelled,
+        Ok(exit) => telemetry::Outcome::Failed(format!("{exit:?}")),
+        Err(e) => telemetry_outcome_for_error(e.code),
+    }
+}
+
+/// Same mapping as [`telemetry_outcome`]'s `Err` arm, for a command whose
+/// own result type isn't `Result<Exit, EtcherError>` (clone, usbboot: both
+/// return their actual value on success, not an `Exit`).
+fn telemetry_outcome_for_error(code: ErrorCode) -> telemetry::Outcome {
+    if code == ErrorCode::Cancelled {
+        telemetry::Outcome::Cancelled
+    } else {
+        telemetry::Outcome::Failed(format!("{code:?}"))
+    }
 }
 
 #[cfg(feature = "usbboot")]
@@ -759,7 +889,14 @@ fn run_usbboot(args: &UsbbootArgs, json: bool) -> Result<Exit, EtcherError> {
     });
     let port_key = usbboot::parse_target(&args.to).unwrap_or(&args.to);
 
-    let drive = usbboot::boot_and_resolve(port_key, json_events.as_ref(), &cancel, true)?;
+    let result = usbboot::boot_and_resolve(port_key, json_events.as_ref(), &cancel, true);
+    telemetry::record(telemetry::Event::UsbbootBoot {
+        outcome: match &result {
+            Ok(_) => telemetry::Outcome::Success,
+            Err(e) => telemetry_outcome_for_error(e.code),
+        },
+    });
+    let drive = result?;
 
     if let Some(events) = &json_events {
         events.emit(Event::Done {
@@ -1044,7 +1181,7 @@ fn run_clone(args: &CloneArgs, json: bool) -> Result<Exit, EtcherError> {
         verify: !args.no_verify,
         ..FlashOptions::default()
     };
-    write_source(
+    let result = write_source(
         source,
         &requirements,
         &devices,
@@ -1060,7 +1197,11 @@ fn run_clone(args: &CloneArgs, json: bool) -> Result<Exit, EtcherError> {
         json_events,
         args.allow_system_drive,
         &cancel,
-    )
+    );
+    telemetry::record(telemetry::Event::CloneFinished {
+        outcome: telemetry_outcome(&result),
+    });
+    result
 }
 
 /// Raw device paths: `/dev/...` on Unix, `\\.\...` (e.g. `\\.\PhysicalDrive1`)
@@ -1176,6 +1317,72 @@ fn run_update(yes: bool, json: bool) -> Result<Exit, EtcherError> {
     }
 }
 
+/// `etcher telemetry on|off|status --json` output: one plain JSON object,
+/// same convention as `UpdateOutput`.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct TelemetryStatusOutput {
+    /// The persisted setting itself (what the GUI's Settings toggle and
+    /// this command's `on`/`off` change) — doesn't account for an env var
+    /// override; see `overridden_off_by_env`.
+    enabled: bool,
+    /// Set when `DO_NOT_TRACK` or `ETCHER_TELEMETRY=0` is forcing telemetry
+    /// off regardless of `enabled` — see `telemetry::enabled_now`.
+    overridden_off_by_env: bool,
+    message: String,
+}
+
+fn run_telemetry(command: &TelemetryCommand, json: bool) -> Result<Exit, EtcherError> {
+    match command {
+        TelemetryCommand::On => telemetry::set_enabled(true),
+        TelemetryCommand::Off => telemetry::set_enabled(false),
+        TelemetryCommand::Status => {}
+        #[cfg(debug_assertions)]
+        TelemetryCommand::TestCrash => panic!("etcher telemetry test-crash: deliberate test panic"),
+    }
+    let enabled = telemetry::is_enabled();
+    let overridden_off_by_env = enabled && telemetry::env_override_off();
+    let message = match command {
+        TelemetryCommand::On if !telemetry::has_any_destination() => {
+            "Crash and usage reporting to balena.io is now on, but this build has nowhere to \
+             send it (only an official release does)."
+                .to_string()
+        }
+        TelemetryCommand::On => "Crash and usage reporting to balena.io is now on.".to_string(),
+        TelemetryCommand::Off => "Crash and usage reporting to balena.io is now off.".to_string(),
+        TelemetryCommand::Status if overridden_off_by_env => format!(
+            "Crash and usage reporting to balena.io is {}, but DO_NOT_TRACK/ETCHER_TELEMETRY \
+             is forcing it off for this run.",
+            if enabled { "on" } else { "off" }
+        ),
+        TelemetryCommand::Status if enabled && !telemetry::has_any_destination() => {
+            "Crash and usage reporting to balena.io is on, but this build has nowhere to send \
+             it (only an official release does)."
+                .to_string()
+        }
+        TelemetryCommand::Status => format!(
+            "Crash and usage reporting to balena.io is {}.",
+            if enabled { "on" } else { "off" }
+        ),
+        #[cfg(debug_assertions)]
+        TelemetryCommand::TestCrash => unreachable!("panics above before reaching this match"),
+    };
+    let output = TelemetryStatusOutput {
+        enabled,
+        overridden_off_by_env,
+        message,
+    };
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&output).expect("telemetry output serialises")
+        );
+    } else {
+        println!("{}", output.message);
+    }
+    Ok(Exit::Success)
+}
+
 fn print_update_output(json: bool, output: &UpdateOutput) {
     if json {
         println!(
@@ -1194,6 +1401,7 @@ fn schema() -> Result<Exit, EtcherError> {
         "imageInspect": schemars::schema_for!(InspectOutput<'static>),
         "drives": schemars::schema_for!(DrivesListOutput),
         "update": schemars::schema_for!(UpdateOutput),
+        "telemetry": schemars::schema_for!(TelemetryStatusOutput),
     });
     println!(
         "{}",

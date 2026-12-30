@@ -1472,6 +1472,7 @@ dependencies = [
  "etcher-flash",
  "etcher-image",
  "etcher-usbboot",
+ "fastrand",
  "indicatif",
  "insta",
  "libc",
