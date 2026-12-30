@@ -11,7 +11,7 @@ repeated here.
 | Feature | Status | Notes |
 |---|---|---|
 | Flash a local image to one or more drives | ✅ Done | CLI `--to A --to B`, terminal UI multi-select (Space), GUI's multi-select drive modal. Real USB-stick flash confirmed on macOS (CLI, TUI, GUI) |
-| Flash from a URL, `etcher://` deep links | ❌ Missing | Not built |
+| Flash from a URL, `etcher://` deep links | ✅ Done | Downloads first on all three front ends; the CLI additionally *pipelines* the download with the write (2026-12-07) instead of downloading fully first — TUI/GUI don't yet |
 | Decompression: gzip, bzip2, xz, zip (incl. nested), zstd | ✅ Done | zstd is a Carver addition, not in upstream Etcher |
 | DMG images | ❌ Missing | Explicitly refused (`UnsupportedFormat`), not parsed at all |
 | bmap sparse writes | ✅ Done | Unit/integration-tested (skips unmapped ranges, still verifies); not yet proven against a real balenaOS `.bmap` image on physical media |
@@ -21,7 +21,7 @@ repeated here.
 | Raspberry Pi usbboot (compute modules) | ❌ Missing | Not built |
 | Windows driverless-device detection (usbboot) | ❌ Missing | Not built |
 | Auto-update | ❌ Missing | No update mechanism; moot until there's a packaged build to update |
-| OS registers Carver as the `etcher://` handler (double-click a link elsewhere) | ❌ Missing | Needs `etcher://` argv parsing first (not built), plus packaging (no `.app`/installer yet) and, on macOS, Apple Event handling |
+| OS registers Carver as the `etcher://` handler (double-click a link elsewhere) | ❌ Missing | Argv/CLI-level parsing already works (`carver flash etcher://...`); registering as the system handler needs packaging (no `.app`/installer yet) and, on macOS, Apple Event handling that isn't confirmed |
 | Localization (i18n) | ❌ Missing | English only |
 | Packaging, signing, notarization | ❌ Missing | No `.app`/`.dmg`/`.msi`/`.deb`; CI has never run |
 | Native GUI matching Etcher's visual design | 🚧 Partial | Steps 1–2 (image, drive select) real; flashing wired and confirmed on a real drive on macOS; Linux/Windows elevation unsolved; Done/Failed screens are placeholders, not Etcher's real two-pane layout |
@@ -31,7 +31,7 @@ repeated here.
 ## Where this leaves the milestone
 
 The functional core (flash, verify, every compression format but DMG, drive
-safety checks) is done and proven on real hardware on macOS.
+safety checks, URL sources) is done and proven on real hardware on macOS.
 What's left to call "Etcher parity" actually finished is almost entirely
 **packaging and distribution** (signing, an installer, the `etcher://` OS
 handler, an updater) plus the features upstream Etcher has that Carver

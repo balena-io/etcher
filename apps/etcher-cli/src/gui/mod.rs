@@ -131,13 +131,14 @@ mod clone;
 mod flash;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
 use etcher_core::{CancelToken, Event, Result};
 use etcher_drives::{AssessedDrive, Drive, ImageRequirements, Status};
 use etcher_flash::{FlashOptions, Target};
-use etcher_image::{Image, SourceMetadata};
+use etcher_image::{Image, SourceInput, SourceMetadata};
 use eframe::egui;
 
 use crate::Exit;
@@ -229,6 +230,13 @@ struct SelectedImage {
 
 enum Msg {
     ImageOpened(PathBuf, Box<Result<SourceMetadata>>),
+    /// A `http(s)://`/`etcher://` image download finished (or failed);
+    /// `generation` matches it to the pick that started it, so a stale
+    /// download can't clobber a newer pick.
+    ImageDownloaded {
+        generation: u64,
+        result: Box<Result<(etcher_image::StreamingDownload, SourceMetadata)>>,
+    },
     Drives(Result<Vec<Drive>>),
     Flash(Event),
     /// The elevated-helper path only (Linux/Windows): the helper process
@@ -244,6 +252,16 @@ enum Msg {
 /// `App::selected_drives` only on "Select N".
 enum Modal {
     None,
+    /// Etcher's own "Use Image URL" screen. Authentication (username/
+    /// password, collapsed by default) is built below; Recent is still left
+    /// out — it needs a persistence mechanism Etcher doesn't have yet.
+    UrlEntry {
+        text: String,
+        error: Option<String>,
+        auth_expanded: bool,
+        username: String,
+        password: String,
+    },
     /// The real "Select target" screen (`drive-selector.tsx`'s
     /// `DrivesTable`), reused as-is for picking a clone's source and
     /// destination drive too — see [`DrivePickerPurpose`]'s doc for how
@@ -277,10 +295,13 @@ enum Modal {
     /// the trim toggle is a disabled constant with nothing to track.
     Settings,
     /// A dismissible error popup — per the user's direct instruction
-    /// (2026-12-08): a failed image open used to only set `image_error`,
+    /// (2026-12-08): a failed URL download used to only set `image_error`,
     /// rendered as a small inline label squeezed into the 200px-wide image
     /// column, which could overflow or just read as broken for anything
-    /// longer than a short message.
+    /// longer than a short message (a fetch failure's own text easily is).
+    /// `UrlEntry`'s own `error` field is a different thing — synchronous
+    /// validation feedback shown *while that modal is still open*, not
+    /// this, which fires later, after it's already closed.
     Alert(String),
 }
 
@@ -367,12 +388,33 @@ pub struct App {
     tx: mpsc::Sender<Msg>,
     rx: mpsc::Receiver<Msg>,
     image: Option<SelectedImage>,
-    /// Keeps a downloaded image's temp file alive for as long as `image`
-    /// points at it; `None` for a plain local file. Dropping this (a new
-    /// pick, or quitting) deletes the file.
-    image_temp: Option<tempfile::TempDir>,
+    /// Keeps a downloaded image's temp file (and, while it's still
+    /// streaming in, its background download thread) alive for as long as
+    /// `image` points at it; `None` for a plain local file. Dropping this (a
+    /// new pick, or quitting) deletes the file and, if the download hasn't
+    /// finished yet, cancels it. Never moved out of here: `begin_flash` only
+    /// copies a cheap `(Arc<DownloadState>, u64)` snapshot into the flash
+    /// request (see `flash_client::Request::download`), so a retry after a
+    /// failed/cancelled flash (same image, still downloading) can reuse the
+    /// same still-running download instead of finding it already gone.
+    image_temp: Option<etcher_image::StreamingDownload>,
     image_error: Option<String>,
     reading: Option<PathBuf>,
+    /// A URL download in flight: `(generation, url)`. The generation lets a
+    /// newer pick's result win even if an older download finishes later.
+    downloading: Option<(u64, String)>,
+    download_generation: u64,
+    /// The in-flight download's own `CancelToken` — per the user's direct
+    /// instruction (2026-12-08), a URL download needs a Cancel button same
+    /// as a flash does. An earlier version of `open_image_url` created a
+    /// `CancelToken` only *inside* the spawned thread, with no clone kept
+    /// anywhere the UI could reach — so there was never actually a way to
+    /// cancel one, despite `fetch_streaming` already accepting (and
+    /// respecting) a token. Separate from `image_temp`'s own `cancel()`
+    /// (added when flash-cancel started also needing to unblock a growing
+    /// read): this one is only ever set up front, before `image_temp`
+    /// exists, and cleared once the download's metadata arrives.
+    download_cancel: Option<CancelToken>,
     drives: Option<Result<Vec<Drive>>>,
     assessed: Vec<AssessedDrive>,
     selected_drives: Vec<String>,
@@ -395,13 +437,13 @@ pub struct App {
     /// reads straight from the server-computed average instead of timing
     /// anything client-side). Reset to `None` by `begin_flash`.
     last_write_speed: Option<f64>,
-    /// Whether "Clone drive" was hovered *last* frame — read this frame to
-    /// decide whether "Flash from file" keeps its primary look (real
-    /// Etcher's `defaultFlowActive`, moved off "Flash from file" by the
-    /// other button's onMouseEnter/onMouseLeave). One frame of lag,
-    /// invisible in practice, and avoids predicting the button's rect by
-    /// hand (which would silently go stale the next time spacing here
-    /// changes, unlike the button's own `Response::hovered()`).
+    /// Whether "Flash from URL" or "Clone drive" was hovered *last* frame —
+    /// read this frame to decide whether "Flash from file" keeps its
+    /// primary look (real Etcher's `defaultFlowActive`, moved off "Flash
+    /// from file" by the other two's onMouseEnter/onMouseLeave). One frame
+    /// of lag, invisible in practice, and avoids predicting each button's
+    /// rect by hand (which would silently go stale the next time spacing
+    /// here changes, unlike each button's own `Response::hovered()`).
     other_source_hovered: bool,
     /// The settings panel's "Anonymously report errors to balena.io"
     /// toggle. Purely cosmetic — see the module doc's "Settings panel"
@@ -422,6 +464,9 @@ impl App {
             image_temp: None,
             image_error: None,
             reading: None,
+            downloading: None,
+            download_cancel: None,
+            download_generation: 0,
             drives: None,
             assessed: Vec::new(),
             selected_drives: Vec::new(),
@@ -492,6 +537,62 @@ impl App {
         }
     }
 
+    /// Starts a `http(s)://` URL (or an `etcher://` link already unwrapped
+    /// to one) downloading in the background, then opens it exactly like a
+    /// local pick as soon as enough of it has arrived to read metadata from
+    /// — not waiting for the whole thing, via `fetch_streaming`/
+    /// `Image::open_growing` (the same pipelining the CLI's `etcher flash
+    /// <url>` already does). The download keeps running afterward: see
+    /// `image_temp`'s doc for how flashing picks it back up.
+    fn open_image_url(&mut self, url: String) {
+        self.image_error = None;
+        self.download_generation += 1;
+        let generation = self.download_generation;
+        self.downloading = Some((generation, url.clone()));
+        let cancel = CancelToken::new();
+        self.download_cancel = Some(cancel.clone());
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = etcher_image::fetch_streaming(&url, Arc::new(etcher_core::NullSink), &cancel)
+                .and_then(|download| {
+                    let metadata = Image::open_growing(
+                        &download.path,
+                        download.state.clone(),
+                        download.total,
+                    )?
+                    .metadata()
+                    .clone();
+                    Ok((download, metadata))
+                });
+            let _ = tx.send(Msg::ImageDownloaded {
+                generation,
+                result: Box::new(result),
+            });
+        });
+    }
+
+    /// Per the user's direct instruction (2026-12-08): a URL download
+    /// needs to be cancellable, same as a flash. Cancelling the token
+    /// makes `fetch_streaming` return promptly with a cancelled error, which
+    /// `drain()` would otherwise still show as `image_error` — cleared
+    /// here instead, upfront, same as `cancel_image()` does for a plain
+    /// local pick, so the UI goes back to idle immediately rather than
+    /// flashing an error message for something the user asked for.
+    fn cancel_download(&mut self) {
+        if let Some(cancel) = self.download_cancel.take() {
+            cancel.cancel();
+        }
+        self.downloading = None;
+        self.image_error = None;
+        // Metadata may already have been read (and `self.image` set) by the
+        // time this is reachable — see `image_column`'s doc comment on why
+        // the download view stays up past that point. The file will never
+        // finish now, so the pick goes back to unselected, same as
+        // `cancel_image()`.
+        self.image = None;
+        self.image_temp = None;
+        self.reassess();
+    }
 
     fn reassess(&mut self) {
         let drives = match &self.drives {
@@ -511,7 +612,24 @@ impl App {
         });
     }
 
+    /// Clears `downloading`/`download_cancel` once the download they refer
+    /// to has actually finished (success, error, or cancellation) — not
+    /// just once its metadata was read, which can happen well before the
+    /// rest of the file arrives. Polled every frame (see `drain`'s only
+    /// caller) rather than from a message, since the download thread itself
+    /// has no further message to send after `Msg::ImageDownloaded`.
+    fn reconcile_download(&mut self) {
+        if self.downloading.is_some()
+            && let Some(download) = &self.image_temp
+            && download.state.is_finished()
+        {
+            self.downloading = None;
+            self.download_cancel = None;
+        }
+    }
+
     fn drain(&mut self) {
+        self.reconcile_download();
         let mut changed = false;
         while let Ok(msg) = self.rx.try_recv() {
             changed = true;
@@ -524,6 +642,40 @@ impl App {
                             Err(e) => {
                                 self.image = None;
                                 self.image_error = Some(e.message);
+                            }
+                        }
+                    }
+                }
+                Msg::ImageDownloaded { generation, result } => {
+                    if self.downloading.as_ref().map(|(g, _)| *g) == Some(generation) {
+                        match *result {
+                            Ok((download, metadata)) => {
+                                let path = download.path.clone();
+                                self.image_temp = Some(download);
+                                self.image = Some(SelectedImage { path, metadata });
+                                // `self.downloading`/`download_cancel` stay
+                                // set: metadata is known, but the download
+                                // itself may still be running — the user
+                                // asked to keep showing "Downloading…" and
+                                // its Cancel button until it actually
+                                // finishes (polled below, every frame) or a
+                                // flash starts (which replaces this whole
+                                // screen). `reconcile_download` is what
+                                // eventually clears them.
+                            }
+                            Err(e) => {
+                                self.downloading = None;
+                                self.download_cancel = None;
+                                self.image_temp = None;
+                                self.image = None;
+                                // A popup, not `image_error` (see `Modal::Alert`'s
+                                // doc) — and only reachable here when the
+                                // download wasn't cancelled: `cancel_download`
+                                // clears `self.downloading` upfront, so by the
+                                // time a cancelled fetch's own error arrives
+                                // here, the generation check above has already
+                                // failed and this whole branch never runs.
+                                self.modal = Modal::Alert(e.message);
                             }
                         }
                     }
@@ -651,13 +803,24 @@ impl App {
     fn begin_flash(&mut self, devices: Vec<String>, allow_system: bool) {
         let Some(image) = &self.image else { return };
         let path = image.path.clone();
+        // A cheap copy, not a move: `image_temp` stays alive in `self` so a
+        // retry after a failed/cancelled flash can pick the same
+        // still-running download back up (see `image_temp`'s doc comment).
+        let download = self.image_temp.as_ref().map(|d| (d.state.clone(), d.total));
         self.last_write_speed = None;
         self.operation = Operation::Flash;
         if cfg!(target_os = "macos") {
-            self.begin_flash_in_process(path, devices, allow_system);
+            self.begin_flash_in_process(path, devices, allow_system, download);
         } else {
             self.phase = Phase::Authorising;
-            flash::begin(path, image.metadata.clone(), devices, allow_system, self.tx.clone());
+            flash::begin(
+                path,
+                image.metadata.clone(),
+                devices,
+                allow_system,
+                download,
+                self.tx.clone(),
+            );
         }
     }
 
@@ -666,7 +829,13 @@ impl App {
     /// in-process — works unprivileged there via `authopen`. See
     /// `flash::begin` for Linux/Windows, which goes through a helper
     /// subprocess instead.
-    fn begin_flash_in_process(&mut self, path: PathBuf, devices: Vec<String>, allow_system: bool) {
+    fn begin_flash_in_process(
+        &mut self,
+        path: PathBuf,
+        devices: Vec<String>,
+        allow_system: bool,
+        download: Option<(Arc<etcher_image::DownloadState>, u64)>,
+    ) {
         let cancel = CancelToken::new();
         self.cancel = Some(cancel.clone());
         self.phase = Phase::Running {
@@ -676,7 +845,10 @@ impl App {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = (|| -> Result<()> {
-                let image = Image::open(&path)?;
+                let image = match &download {
+                    Some((state, total)) => Image::open_growing(&path, state.clone(), *total)?,
+                    None => Image::open(&path)?,
+                };
                 let requirements = ImageRequirements::new(&path, image.metadata());
                 let (open_drives, targets) = OpenDrives::open(&requirements, &devices, allow_system)?;
                 let sink = {
@@ -1089,6 +1261,7 @@ impl eframe::App for App {
                 });
         }
 
+        self.render_url_entry(ui.ctx());
         self.render_drive_picker(ui.ctx());
         self.render_confirm_flash(ui.ctx());
         self.render_confirm_clone(ui.ctx());
@@ -1256,7 +1429,32 @@ impl App {
 
     fn image_column(&mut self, ui: &mut egui::Ui) {
         ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-            if let Some(image) = &self.image {
+            if let Some((_, url)) = &self.downloading {
+                // Checked before `self.image`, even though metadata (and so
+                // `self.image`) is usually already set by this point: per
+                // the user's instruction (2026-12-12), this download view —
+                // spinner, URL, Cancel — stays up until the download
+                // actually finishes (`reconcile_download` clears
+                // `self.downloading` only then) or a flash starts (which
+                // replaces this whole screen), not just until metadata is
+                // known.
+                //
+                // Per the user's direct instruction (2026-12-08): a plain
+                // "Downloading…" label gave no sign of life for a slow
+                // fetch — easy to mistake for a hang or a crash. A spinner
+                // says "still working" on its own; the word is dropped
+                // rather than paired with it, matching the request not to
+                // name the stage. `middle_ellipsis` (already used for the
+                // selected-image name, same limit) keeps a long URL from
+                // overflowing this 200px-wide column.
+                ui.add(egui::widgets::Spinner::new().color(palette::TEXT_ON_DARK));
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(middle_ellipsis(url, 20)).color(palette::TEXT_ON_DARK_WEAK))
+                    .on_hover_text(url.as_str());
+                if ui.link(egui::RichText::new("Cancel").color(palette::LINK)).clicked() {
+                    self.cancel_download();
+                }
+            } else if let Some(image) = &self.image {
                 // `source-selector.tsx`: `middleEllipsis(imageName, 20)`,
                 // with the full name as a tooltip — one line, truncated
                 // from the middle, not wrapped onto two lines.
@@ -1276,20 +1474,30 @@ impl App {
                 // Real buttons stack with no gap between them (confirmed
                 // against a real screenshot's button-to-button spacing).
                 //
-                // Only one of the two ever shows the filled/primary look at
-                // a time: real Etcher moves `defaultFlowActive` off "Flash
-                // from file" onto the other one when it's hovered
-                // (`source-selector.tsx`'s onMouseEnter/onMouseLeave), so
-                // hovering "Clone drive" must turn "Flash from file" into a
-                // plain ghost button too — not leave its own highlight
-                // showing at the same time as the hovered one's.
-                // `other_source_hovered` is last frame's answer (see its
-                // doc); each button's own hover-to-`PRIMARY_BG_HOVER` swap
-                // (in `icon_step_button`) still covers highlighting
-                // whichever one is actually hovered.
+                // Only one of the three ever shows the filled/primary look
+                // at a time: real Etcher moves `defaultFlowActive` off
+                // "Flash from file" onto whichever of the other two is
+                // hovered (`source-selector.tsx`'s onMouseEnter/
+                // onMouseLeave), so hovering "Flash from URL"/"Clone drive"
+                // must turn "Flash from file" into a plain ghost button too
+                // — not leave its own highlight showing at the same time as
+                // the hovered one's. `other_source_hovered` is last frame's
+                // answer (see its doc); each button's own hover-to-
+                // `PRIMARY_BG_HOVER` swap (in `icon_step_button`) still
+                // covers highlighting whichever one is actually hovered.
                 let file_style = if self.other_source_hovered { ButtonStyle::Ghost } else { ButtonStyle::Primary };
                 if icon_step_button(ui, Icon::File, "Flash from file", file_style, true).clicked() {
                     self.pick_image();
+                }
+                let url_response = icon_step_button(ui, Icon::Link, "Flash from URL", ButtonStyle::Ghost, true);
+                if url_response.clicked() {
+                    self.modal = Modal::UrlEntry {
+                        text: String::new(),
+                        error: None,
+                        auth_expanded: false,
+                        username: String::new(),
+                        password: String::new(),
+                    };
                 }
                 let clone_response = icon_step_button(ui, Icon::Copy, "Clone drive", ButtonStyle::Ghost, true);
                 if clone_response.clicked() {
@@ -1299,7 +1507,7 @@ impl App {
                         file: None,
                     };
                 }
-                self.other_source_hovered = clone_response.hovered();
+                self.other_source_hovered = url_response.hovered() || clone_response.hovered();
             }
             if let Some(e) = &self.image_error {
                 ui.colored_label(palette::DANGER, e);
@@ -1449,6 +1657,16 @@ impl App {
                 cancel.cancel();
             } else if let Some(elevated) = &self.elevated {
                 elevated.cancel();
+            }
+            // A flash reading a still-growing download can be blocked
+            // inside `GrowingReader`, waiting for more bytes — which
+            // `cancel`/`elevated.cancel()` above can't unblock on their own
+            // (they're a separate `CancelToken` from the download's). Also
+            // cancel the download itself so that read unblocks; `image_temp`
+            // stays in place (not dropped) so a retry still has the file,
+            // just no longer growing.
+            if let Some(download) = &self.image_temp {
+                download.cancel();
             }
         }
     }
@@ -1769,6 +1987,135 @@ impl App {
             self.last_write_speed = None;
         }
         (icon_rect, response.rect)
+    }
+
+    /// Etcher's own "Use Image URL" screen (a `http(s)://` URL, or an
+    /// `etcher://` link already unwrapped to one), including its collapsible
+    /// Authentication section (`source-selector.tsx`'s `URLSelector`:
+    /// `showBasicAuth`/username/password state, a `ChevronRightSvg`/
+    /// `ChevronDownSvg` toggle link). Unlike Etcher's, no Recent section —
+    /// that needs a persistence mechanism Etcher doesn't have yet.
+    fn render_url_entry(&mut self, ctx: &egui::Context) {
+        let Modal::UrlEntry { text, error, auth_expanded, username, password } = &self.modal else {
+            return;
+        };
+        let mut text = text.clone();
+        let mut error = error.clone();
+        let mut auth_expanded = *auth_expanded;
+        let mut username = username.clone();
+        let mut password = password.clone();
+        let mut confirm = false;
+        let mut cancel = false;
+
+        egui::Window::new("Use Image URL")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size(modal_size(ctx))
+            .frame(modal_frame())
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, modal_top_offset()))
+            .show(ctx, |ui| {
+                apply_modal_visuals(ui);
+                hold_modal_size(ui);
+                ui.label(egui::RichText::new("Use Image URL").size(24.0).color(palette::TEXT_ON_LIGHT));
+                ui.add_space(12.0);
+                let response =
+                    ui.add(egui::TextEdit::singleline(&mut text).hint_text("Enter a valid URL"));
+                if response.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    && !text.trim().is_empty()
+                {
+                    confirm = true;
+                }
+                if let Some(e) = &error {
+                    ui.colored_label(palette::DANGER, e);
+                }
+                // `Link mt={15} mb={15}` in the real component: this 15px
+                // gap is there whether or not the section is expanded, so
+                // it's painted once here, not folded into the `if
+                // auth_expanded` block below.
+                ui.add_space(15.0);
+                // The toggle link (`Link`/`Txt` in the real component):
+                // chevron + "Authentication" in link-blue, collapsing the
+                // fields and clearing them on close (matches `onClick`'s own
+                // `setUsername('')`/`setPassword('')` when collapsing). Built
+                // by hand with `allocate_exact_size`/`Painter` rather than
+                // `ui.horizontal(...).response.interact(...)`, the same
+                // reason `icon_step_button` does: an inner `ui.label` is
+                // selectable by default and can otherwise steal the click
+                // before it reaches a wrapping `interact`.
+                let icon = if auth_expanded { Icon::ChevronDown } else { Icon::ChevronRight };
+                // `ChevronRightSvg height="1em"` at the link's own 14px
+                // `fontSize` — same glyph height `icon_step_button` uses.
+                let icon_height = 14.0;
+                let icon_size = egui::vec2(icon_height * icon.aspect(), icon_height);
+                let gap = 8.0;
+                let font_id = egui::FontId::new(14.0, button_font_family());
+                let galley = ui.painter().layout_no_wrap(
+                    "Authentication".to_string(),
+                    font_id,
+                    egui::Color32::PLACEHOLDER,
+                );
+                let row_size = egui::vec2(icon_size.x + gap + galley.size().x, icon_height.max(galley.size().y));
+                let (row_rect, toggle) = ui.allocate_exact_size(row_size, egui::Sense::click());
+                let toggle = toggle.on_hover_cursor(egui::CursorIcon::PointingHand);
+                if ui.is_rect_visible(row_rect) {
+                    let text_color = if toggle.hovered() { palette::LINK_HOVER } else { palette::LINK };
+                    let icon_rect =
+                        egui::Rect::from_center_size(egui::pos2(row_rect.left() + icon_size.x / 2.0, row_rect.center().y), icon_size);
+                    egui::Image::new(icon.source()).tint(text_color).paint_at(ui, icon_rect);
+                    let text_pos = egui::pos2(row_rect.left() + icon_size.x + gap, row_rect.center().y - galley.size().y / 2.0);
+                    ui.painter().galley(text_pos, galley, text_color);
+                }
+                if toggle.clicked() {
+                    if auth_expanded {
+                        username.clear();
+                        password.clear();
+                    }
+                    auth_expanded = !auth_expanded;
+                }
+                if auth_expanded {
+                    ui.add(egui::TextEdit::singleline(&mut username).hint_text("Enter username"));
+                    ui.add_space(15.0);
+                    ui.add(egui::TextEdit::singleline(&mut password).hint_text("Enter password").password(true));
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if modal_button(ui, "Cancel", false, true, 0.0).clicked() {
+                        cancel = true;
+                    }
+                    if modal_button(ui, "OK", true, !text.trim().is_empty(), 0.0).clicked() {
+                        confirm = true;
+                    }
+                });
+            });
+
+        if cancel {
+            self.modal = Modal::None;
+            return;
+        }
+        if confirm {
+            match etcher_image::resolve_source(text.trim()) {
+                Ok(SourceInput::Url(url)) => {
+                    self.modal = Modal::None;
+                    // `username`/`password` are collected above (matching
+                    // real Etcher's `URLSelector`) but not yet threaded
+                    // through: `etcher_image`'s URL source
+                    // (`resolve_source`/`fetch_to_temp`/`fetch_streaming`)
+                    // has no `Authentication`/credentials parameter at all,
+                    // so there is nothing to wire them into yet without
+                    // inventing new library API — out of scope here.
+                    let _ = (username, password);
+                    self.open_image_url(url);
+                    return;
+                }
+                Ok(SourceInput::Path(_)) => {
+                    error = Some("That's not a URL.".to_string());
+                }
+                Err(e) => error = Some(e.message),
+            }
+        }
+        self.modal = Modal::UrlEntry { text, error, auth_expanded, username, password };
     }
 
     /// Etcher's own separate "Select target" screen: a checkbox table, not

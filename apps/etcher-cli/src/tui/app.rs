@@ -2,6 +2,7 @@
 //! whatever dialog or file browser is open on top.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use etcher_core::Result;
 use etcher_drives::{ImageRequirements, Severity, Status};
@@ -74,12 +75,23 @@ pub struct App {
     step: Step,
     panel: Panel,
     image: Option<Selected>,
-    /// Keeps a downloaded image's temp file alive for as long as `image`
-    /// points at it; `None` for a plain local file. Dropping this (a new
-    /// pick, or quitting) deletes the file.
-    image_temp: Option<tempfile::TempDir>,
+    /// Keeps a downloaded image's temp file (and, while it's still
+    /// streaming in, its background download thread) alive for as long as
+    /// `image` points at it; `None` for a plain local file. Dropping this (a
+    /// new pick, or quitting) deletes the file and, if the download hasn't
+    /// finished yet, cancels it. Never moved out of here: `start_flash` only
+    /// copies a cheap `(Arc<DownloadState>, u64)` snapshot into the flash
+    /// `Request` (see `flash_client::Request::download`), so the download
+    /// itself keeps running under `App`'s own ownership — a retry after a
+    /// failed or cancelled flash (same image, still downloading) can reuse
+    /// it instead of finding it already gone.
+    image_temp: Option<etcher_image::StreamingDownload>,
     /// The image being opened.
     reading: Option<PathBuf>,
+    /// A URL download in flight: `(generation, url)`. The generation lets a
+    /// newer pick's result win even if an older download finishes later.
+    downloading: Option<(u64, String)>,
+    download_generation: u64,
     image_error: Option<String>,
     balena: BalenaState,
     browser: Option<Browser>,
@@ -105,6 +117,8 @@ impl App {
             image: None,
             image_temp: None,
             reading: None,
+            downloading: None,
+            download_generation: 0,
             image_error: None,
             balena: BalenaState::NoImage,
             browser: None,
@@ -117,8 +131,17 @@ impl App {
     }
 
     /// Shared tail of handling an opened image, whether it came from a
-    /// local pick or a finished download.
-    fn apply_image_result(&mut self, path: PathBuf, result: Result<SourceMetadata>) {
+    /// local pick or a download that may still be streaming in — `download`
+    /// is that download's `(Arc<DownloadState>, u64)` snapshot (see
+    /// `image_temp`'s doc), so the balena read below opens it the same
+    /// growing-aware way (`open_growing`), rather than assuming the file is
+    /// already complete.
+    fn apply_image_result(
+        &mut self,
+        path: PathBuf,
+        result: Result<SourceMetadata>,
+        download: Option<(Arc<etcher_image::DownloadState>, u64)>,
+    ) {
         match result {
             Ok(metadata) => {
                 self.targets
@@ -130,7 +153,11 @@ impl App {
                 self.balena = BalenaState::Reading;
                 let tx = self.tx.clone();
                 std::thread::spawn(move || {
-                    let result = Image::open(&path).and_then(|i| i.balena());
+                    let image = match download {
+                        Some((state, total)) => Image::open_growing(&path, state, total),
+                        None => Image::open(&path),
+                    };
+                    let result = image.and_then(|i| i.balena());
                     let _ = tx.send(Msg::BalenaRead { path, result });
                 });
             }
@@ -161,7 +188,45 @@ impl App {
         });
     }
 
-    pub fn start_flash(&mut self, terminal: &mut DefaultTerminal, request: flash::Request) {
+    /// Starts a `http(s)://` URL (or an `etcher://` link already unwrapped
+    /// to one) downloading in the background, then opens it exactly like a
+    /// local pick as soon as enough of it has arrived to read metadata from
+    /// — not waiting for the whole thing, via `fetch_streaming`/
+    /// `Image::open_growing` (the same pipelining the CLI's `etcher flash
+    /// <url>` already does). The download keeps running afterward: see
+    /// `image_temp`'s doc for how flashing picks it back up.
+    pub fn open_image_url(&mut self, url: String) {
+        self.image_error = None;
+        self.download_generation += 1;
+        let generation = self.download_generation;
+        self.downloading = Some((generation, url.clone()));
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let cancel = etcher_core::CancelToken::new();
+            let result = etcher_image::fetch_streaming(
+                &url,
+                std::sync::Arc::new(etcher_core::NullSink),
+                &cancel,
+            )
+            .and_then(|download| {
+                let metadata =
+                    Image::open_growing(&download.path, download.state.clone(), download.total)?
+                        .metadata()
+                        .clone();
+                Ok((download, metadata))
+            });
+            let _ = tx.send(Msg::ImageDownloaded {
+                generation,
+                result: Box::new(result),
+            });
+        });
+    }
+
+    pub fn start_flash(&mut self, terminal: &mut DefaultTerminal, mut request: flash::Request) {
+        // A cheap copy, not a move: `image_temp` stays alive in `App` so a
+        // retry after a failed or cancelled flash can pick the same
+        // still-running download back up (see `image_temp`'s doc comment).
+        request.download = self.image_temp.as_ref().map(|d| (d.state.clone(), d.total));
         self.flash.start(terminal, request, self.tx.clone());
     }
 
@@ -172,7 +237,30 @@ impl App {
                     return; // A newer pick is being read.
                 }
                 self.reading = None;
-                self.apply_image_result(path, result);
+                self.apply_image_result(path, result, None);
+            }
+            Msg::ImageDownloaded { generation, result } => {
+                if self.downloading.as_ref().map(|(g, _)| *g) != Some(generation) {
+                    return; // A newer pick is being read.
+                }
+                match *result {
+                    Ok((download, metadata)) => {
+                        let path = download.path.clone();
+                        let snapshot = (download.state.clone(), download.total);
+                        self.image_temp = Some(download);
+                        // `self.downloading` stays set: metadata is known,
+                        // but the download itself may still be running —
+                        // kept visible until it actually finishes
+                        // (`reconcile_download`, polled every render) or a
+                        // flash starts (which replaces this whole screen).
+                        self.apply_image_result(path, Ok(metadata), Some(snapshot));
+                    }
+                    Err(e) => {
+                        self.downloading = None;
+                        self.image_temp = None;
+                        self.apply_image_result(PathBuf::new(), Err(e), None);
+                    }
+                }
             }
             Msg::BalenaRead { path, result } => {
                 if self.image.as_ref().map(|s| &s.path) != Some(&path) {
@@ -272,7 +360,20 @@ impl App {
             let no = matches!(key.code, KeyCode::Char('n') | KeyCode::Esc);
             match modal {
                 Modal::ConfirmFlash { request, .. } if yes => self.pending_flash = Some(request),
-                Modal::CancelFlash if yes => self.flash.cancel(),
+                Modal::CancelFlash if yes => {
+                    self.flash.cancel();
+                    // A flash reading a still-growing download can be
+                    // blocked inside `GrowingReader`, waiting for more
+                    // bytes — which `flash.cancel()`'s own `CancelToken`
+                    // can't unblock on its own (it's separate from the
+                    // download's). Also cancel the download itself so that
+                    // read unblocks; `image_temp` stays in place (not
+                    // dropped) so a retry still has the file, just no
+                    // longer growing.
+                    if let Some(download) = &self.image_temp {
+                        download.cancel();
+                    }
+                }
                 modal if !no => self.modal = Some(modal),
                 _ => {}
             }
@@ -290,7 +391,10 @@ impl App {
                     self.browser = None;
                     self.open_image(path);
                 }
-                browse::Outcome::PickedUrl(_) => {}
+                browse::Outcome::PickedUrl(url) => {
+                    self.browser = None;
+                    self.open_image_url(url);
+                }
             }
             return;
         }
@@ -477,12 +581,30 @@ impl App {
                 image: requirements,
                 devices,
                 allow_system,
+                // Filled in by `start_flash` once this is actually
+                // confirmed, not here (see `image_temp`'s doc comment).
+                download: None,
             },
             lines,
         });
     }
 
+    /// Clears `downloading` once the download it refers to has actually
+    /// finished (success, error, or cancellation) — not just once its
+    /// metadata was read, which can happen well before the rest of the file
+    /// arrives. Polled every render (there's no further message the
+    /// download thread sends after `Msg::ImageDownloaded`).
+    fn reconcile_download(&mut self) {
+        if self.downloading.is_some()
+            && let Some(download) = &self.image_temp
+            && download.state.is_finished()
+        {
+            self.downloading = None;
+        }
+    }
+
     pub fn render(&mut self, frame: &mut Frame) {
+        self.reconcile_download();
         let [header, body, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Fill(1),
@@ -586,10 +708,11 @@ impl App {
 
     fn step_summary(&self, step: Step) -> String {
         match step {
-            Step::Image => match (&self.reading, &self.image) {
-                (Some(_), _) => "Reading…".into(),
-                (None, Some(s)) => s.metadata.name.clone(),
-                (None, None) => "Not selected".into(),
+            Step::Image => match (&self.reading, &self.downloading, &self.image) {
+                (Some(_), _, _) => "Reading…".into(),
+                (None, Some(_), _) => "Downloading…".into(),
+                (None, None, Some(s)) => s.metadata.name.clone(),
+                (None, None, None) => "Not selected".into(),
             },
             Step::Target => match &self.target {
                 Some(Target::Drives(devices)) => match devices.as_slice() {
@@ -645,6 +768,10 @@ impl App {
     fn render_image(&self, doc: &mut Doc) {
         if let Some(path) = &self.reading {
             doc.text(&format!("Reading {}…", path.display()), theme::MUTED);
+            doc.blank();
+        }
+        if let Some((_, url)) = &self.downloading {
+            doc.text(&format!("Downloading {url}…"), theme::MUTED);
             doc.blank();
         }
         if let Some(e) = &self.image_error {

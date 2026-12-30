@@ -172,6 +172,15 @@ impl Browser {
                 self.list.select(Some(0));
             }
             KeyCode::Right | KeyCode::Enter => {
+                // Not a URL (or an etcher:// link refused for not being
+                // one): fall through to the path/list handling below.
+                if key.code == KeyCode::Enter
+                    && self.allow_url
+                    && let Ok(etcher_image::SourceInput::Url(url)) =
+                        etcher_image::resolve_source(self.filter.trim())
+                {
+                    return Outcome::PickedUrl(url);
+                }
                 if key.code == KeyCode::Enter
                     && let Some(path) = self.typed_path()
                 {
@@ -234,7 +243,11 @@ impl Browser {
         let filter_line = match &self.error {
             Some(e) => Line::from(e.as_str().red()),
             None if self.filter.is_empty() => Line::from(
-                format!("Type to filter or paste a path · showing {hint}").dark_gray(),
+                format!(
+                    "Type to filter or paste a path{} · showing {hint}",
+                    if self.allow_url { " or URL" } else { "" }
+                )
+                .dark_gray(),
             ),
             None => Line::from(vec![
                 Span::raw("› "),

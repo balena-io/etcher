@@ -19,7 +19,8 @@
 
 #![cfg(target_os = "macos")]
 
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
@@ -150,6 +151,70 @@ fn flash_a_real_virtual_drive() {
     // sector-sized chunks; `read_to_end`'s small initial buffer growth (e.g.
     // 32 bytes) isn't a multiple of the sector size and fails with EINVAL, so
     // read into a single buffer already sized to the whole fixture instead.
+    let mut written = vec![0u8; fixture_bytes.len()];
+    std::fs::File::open(drive.raw())
+        .unwrap()
+        .read_exact(&mut written)
+        .unwrap();
+    assert_eq!(written, fixture_bytes);
+}
+
+/// A one-shot HTTP server serving `body` with a `Content-Length`, so
+/// `fetch_streaming`'s pipelined path is used (not the no-`Content-Length`
+/// fallback). Returns the URL to fetch it from.
+fn serve_once(body: Vec<u8>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/etcher-test.img", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            loop {
+                let mut header = String::new();
+                let _ = reader.read_line(&mut header);
+                if header.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(&body);
+            let _ = stream.flush();
+        }
+    });
+    url
+}
+
+/// Combines both pieces of work from this session: the pipelined
+/// download+flash (`fetch_streaming` / `Image::open_growing`) and a real
+/// write to a macOS block device (`authopen`). `etcher flash <url> --to
+/// /dev/diskN --yes` downloads from a local HTTP server and writes straight
+/// to the `hdiutil`-attached virtual drive, through the same pipelined path
+/// `flash_from_url_overlaps_downloading_with_writing` (in `cli.rs`) proves
+/// overlaps rather than running sequentially — this test is the real-device
+/// counterpart, not a second proof of the overlap itself.
+#[test]
+#[ignore = "needs a real macOS host with hdiutil; see the module doc comment"]
+fn flash_a_real_virtual_drive_from_a_url() {
+    let fixture_bytes = std::fs::read(fixture("images/etcher-test.img")).unwrap();
+    let url = serve_once(fixture_bytes.clone());
+    // A few MiB of headroom over the 5 MiB fixture image.
+    let drive = VirtualDrive::create(16 * 1024 * 1024);
+
+    let output = etcher(&["--json", "flash", &url, "--to", &drive.device, "--yes"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
     let mut written = vec![0u8; fixture_bytes.len()];
     std::fs::File::open(drive.raw())
         .unwrap()

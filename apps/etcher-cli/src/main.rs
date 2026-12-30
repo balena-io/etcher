@@ -23,7 +23,7 @@ use std::sync::Arc;
 use etcher_core::{CancelToken, EtcherError, ErrorCode, Event, EventSink, NdjsonSink};
 use etcher_drives::{AssessedDrive, ImageRequirements};
 use etcher_flash::{FileTarget, FlashOptions, Target};
-use etcher_image::{BalenaImage, Image, SourceMetadata};
+use etcher_image::{BalenaImage, Image, SourceInput, SourceMetadata};
 use clap::{ArgAction, CommandFactory, Parser, Subcommand};
 use write::OpenDrives;
 
@@ -369,13 +369,40 @@ impl<S: EventSink> EventSink for TerminalGate<S> {
     }
 }
 
-/// Local-file source only for now — URL sources are a later addition.
+/// Downloads `source` first if it names a URL (plain `http(s)://`, or
+/// Etcher's `etcher://` deep-link scheme); otherwise returns it unchanged.
+/// The returned `TempDir`, if any, must outlive every use of the path (it
+/// deletes the file on drop) — including `etcher_flash::flash`, which
+/// reopens it.
+///
+/// `stdout_progress`: `flash --json`'s stdout is already an NDJSON event
+/// stream, so the download's `StageChanged` events belong there too. But
+/// `inspect`/`drives list --json` print one plain JSON object, not an event
+/// stream (tested, and depended on): their download progress goes to
+/// stderr instead, so stdout still holds exactly that one object.
 fn resolve_cli_source(
     source: &Path,
-    _json: bool,
-    _stdout_progress: bool,
+    json: bool,
+    stdout_progress: bool,
 ) -> Result<(PathBuf, Option<tempfile::TempDir>), EtcherError> {
-    Ok((source.to_path_buf(), None))
+    match etcher_image::resolve_source(&source.to_string_lossy())? {
+        SourceInput::Path(path) => Ok((path, None)),
+        SourceInput::Url(url) => {
+            let cancel = CancelToken::new();
+            let (dir, path) = match (json, stdout_progress) {
+                (true, true) => {
+                    etcher_image::fetch_to_temp(&url, &NdjsonSink::new(std::io::stdout()), &cancel)?
+                }
+                (true, false) => {
+                    etcher_image::fetch_to_temp(&url, &NdjsonSink::new(std::io::stderr()), &cancel)?
+                }
+                (false, _) => {
+                    etcher_image::fetch_to_temp(&url, &human::StagePrinter::new(), &cancel)?
+                }
+            };
+            Ok((path, Some(dir)))
+        }
+    }
 }
 
 fn inspect(source: &Path, json: bool) -> Result<Exit, EtcherError> {
@@ -430,11 +457,40 @@ fn list_drives(image: Option<&Path>, all: bool, json: bool) -> Result<Exit, Etch
 fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
     let cancel = CancelToken::new();
 
+    // `--json`'s download and flash events share one sink once the source
+    // is a URL: a pipelined download runs on its own thread, concurrently
+    // with the flash reading from it, and a single `NdjsonSink` serializes
+    // each line under one lock, so the two can never interleave (see
+    // `etcher_image::fetch_streaming`'s doc comment). Human output doesn't
+    // need this: the download's own `StagePrinter` and the flash's own
+    // `ProgressSink` only draw cosmetic progress bars, same as before
+    // pipelining.
     let json_events: Option<Arc<dyn EventSink>> = json.then(|| {
         Arc::new(TerminalGate::new(NdjsonSink::new(std::io::stdout()))) as Arc<dyn EventSink>
     });
 
-    let image = Image::open(&args.source)?;
+    // `_opened` (named so rustc doesn't warn it's unread) stays bound for
+    // the rest of this function: a `StreamingDownload` cancels itself and
+    // joins its thread on drop, so it must outlive the flash it feeds, not
+    // just the match below.
+    enum Opened {
+        Local,
+        // Held only for its `Drop`, never read.
+        Streaming(#[allow(dead_code)] etcher_image::StreamingDownload),
+    }
+    let (image, _opened) = match etcher_image::resolve_source(&args.source.to_string_lossy())? {
+        SourceInput::Path(path) => (Image::open(&path)?, Opened::Local),
+        SourceInput::Url(url) => {
+            let events = match &json_events {
+                Some(sink) => sink.clone(),
+                None => Arc::new(human::StagePrinter::new()),
+            };
+            let download = etcher_image::fetch_streaming(&url, events, &cancel)?;
+            let image =
+                Image::open_growing(&download.path, download.state.clone(), download.total)?;
+            (image, Opened::Streaming(download))
+        }
+    };
 
     let (devices, files): (Vec<&PathBuf>, Vec<&PathBuf>) =
         args.to.iter().partition(|p| is_device_path(p));
