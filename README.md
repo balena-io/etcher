@@ -8,6 +8,11 @@ flashing an SDCard or USB drive is a pleasant and safe experience. It protects y
 [![Current Release](https://img.shields.io/github/release/balena-io/etcher.svg?style=flat-square)](https://balena.io/etcher)
 [![License](https://img.shields.io/github/license/balena-io/etcher.svg?style=flat-square)](https://github.com/balena-io/etcher/blob/master/LICENSE)
 
+> Starting with this release, Etcher is a full rewrite in Rust, replacing
+> the previous Electron/Node implementation. See
+> [`docs/etcher-parity.md`](docs/etcher-parity.md) for what's changed and
+> what's new.
+
 ---
 
 [**Download**][etcher] | [**Support**][support] | [**Documentation**][user-documentation] | [**Contributing**][contributing]
