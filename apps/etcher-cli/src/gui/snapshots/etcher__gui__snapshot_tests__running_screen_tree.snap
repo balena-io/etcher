@@ -1,6 +1,5 @@
 ---
 source: apps/etcher-cli/src/gui/snapshot_tests.rs
-assertion_line: 249
 expression: dump
 ---
 Window
@@ -19,24 +18,25 @@ Window
               GenericContainer
                 GenericContainer
                   GenericContainer
+                  GenericContainer
                     GenericContainer
-                      Image [66,188 19x21]
-                      Label "etcher-test.img" [102,190 88x16]
-                        TextRun "etcher-test.img" [102,190 88x16]
-                      Label "5.0 MB" [207,190 40x16]
-                        TextRun "5.0 MB" [207,190 40x16]
+                      Image [66,217 19x21]
+                      Label "etcher-test.img" [102,220 88x16]
+                        TextRun "etcher-test.img" [102,220 88x16]
+                      Label "5.0 MB" [207,220 40x16]
+                        TextRun "5.0 MB" [207,220 40x16]
                   GenericContainer
-                    Label "Flashing…" [35,272 61x16]
-                      TextRun "Flashing…" [35,272 61x16]
-                    Label "50%" [110,272 25x16]
-                      TextRun "50%" [110,272 25x16]
-                    Link "Cancel" [155,272 40x16]
-                      TextRun "Cancel" [155,272 40x16]
+                    Label "Flashing…" [35,301 61x16]
+                      TextRun "Flashing…" [35,301 61x16]
+                    Label "50%" [110,301 25x16]
+                      TextRun "50%" [110,301 25x16]
+                    Link "Cancel" [155,301 40x16]
+                      TextRun "Cancel" [155,301 40x16]
                   GenericContainer
-                    Label "12.00 MB/s" [35,322 65x16]
-                      TextRun "12.00 MB/s" [35,322 65x16]
-                    Label "ETA: 0m0s" [120,322 60x16]
-                      TextRun "ETA: 0m0s" [120,322 60x16]
+                    Label "12.00 MB/s" [35,351 65x16]
+                      TextRun "12.00 MB/s" [35,351 65x16]
+                    Label "ETA: 0m0s" [120,351 60x16]
+                      TextRun "ETA: 0m0s" [120,351 60x16]
             GenericContainer
               GenericContainer
                 GenericContainer
