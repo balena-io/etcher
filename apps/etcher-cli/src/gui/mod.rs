@@ -331,12 +331,12 @@ enum Modal {
         /// not by construction. Always `None` for the other two purposes.
         file: Option<PathBuf>,
     },
-    /// Etcher always confirms before erasing, not just for system drives;
-    /// `drives` carries the assessed drives so warnings can be listed.
-    ConfirmFlash {
-        drives: Vec<AssessedDrive>,
-        allow_system: bool,
-    },
+    /// Etcher always confirms before erasing, not just for unusually large
+    /// drives; `drives` carries the assessed drives so warnings can be
+    /// listed. A system drive is never selectable in the first place (see
+    /// `Status::severity`'s doc), so there is nothing to confirm beyond
+    /// the ordinary erase warning here.
+    ConfirmFlash { drives: Vec<AssessedDrive> },
     /// Clone: confirm before erasing/overwriting `destination` — always
     /// shown, same as `ConfirmFlash`, not just for a dangerous destination.
     /// Boxed: `AssessedDrive` is large enough on its own to make this the
@@ -1044,22 +1044,18 @@ impl App {
             self.phase = Phase::Failed(format!("{} can't be used.", bad.drive.device));
             return;
         }
-        let allow_system = drives
+        // `selectable` above already refused a system drive (it's an
+        // error-severity status, same as `TooSmall`/`Locked`/`SourceDrive` —
+        // see `Status::severity`'s doc), so the only thing left that can
+        // still make this dangerous is an unusually large drive.
+        let dangerous = drives
             .iter()
-            .any(|d| d.statuses.iter().any(|s| s.status == Status::SystemDrive));
-        let dangerous = drives.iter().any(|d| {
-            d.statuses
-                .iter()
-                .any(|s| matches!(s.status, Status::SystemDrive | Status::LargeDrive))
-        });
+            .any(|d| d.statuses.iter().any(|s| s.status == Status::LargeDrive));
         if dangerous {
-            self.modal = Modal::ConfirmFlash {
-                drives,
-                allow_system,
-            };
+            self.modal = Modal::ConfirmFlash { drives };
         } else {
             let devices = drives.iter().map(|d| d.drive.device.clone()).collect();
-            self.begin_flash(devices, allow_system);
+            self.begin_flash(devices);
         }
     }
 
@@ -1110,7 +1106,7 @@ impl App {
     /// in-process call the CLI's `etcher flash` makes — no helper, so this
     /// only works where the process itself doesn't need to be elevated
     /// (macOS, via `authopen`; see the module doc).
-    fn begin_flash(&mut self, devices: Vec<String>, allow_system: bool) {
+    fn begin_flash(&mut self, devices: Vec<String>) {
         let Some(image) = &self.image else { return };
         let path = image.path.clone();
         // A cheap copy, not a move: `image_temp` stays alive in `self` so a
@@ -1120,17 +1116,10 @@ impl App {
         self.last_write_speed = None;
         self.operation = Operation::Flash;
         if cfg!(target_os = "macos") {
-            self.begin_flash_in_process(path, devices, allow_system, download);
+            self.begin_flash_in_process(path, devices, download);
         } else {
             self.phase = Phase::Authorising;
-            flash::begin(
-                path,
-                image.metadata.clone(),
-                devices,
-                allow_system,
-                download,
-                self.tx.clone(),
-            );
+            flash::begin(path, image.metadata.clone(), devices, download, self.tx.clone());
         }
     }
 
@@ -1143,7 +1132,6 @@ impl App {
         &mut self,
         path: PathBuf,
         devices: Vec<String>,
-        allow_system: bool,
         download: Option<(Arc<etcher_image::DownloadState>, u64)>,
     ) {
         let cancel = CancelToken::new();
@@ -1160,8 +1148,7 @@ impl App {
                     None => Image::open(&path)?,
                 };
                 let requirements = ImageRequirements::new(&path, image.metadata());
-                let (open_drives, targets) =
-                    OpenDrives::open(&requirements, &devices, allow_system)?;
+                let (open_drives, targets) = OpenDrives::open(&requirements, &devices)?;
                 let sink = {
                     let tx = tx.clone();
                     move |event: Event| {
@@ -1207,32 +1194,17 @@ impl App {
         });
     }
 
-    /// Etcher's own `DriveStatusWarningModal` — only ever shown for a
-    /// system or unusually-large drive (`start_flash` only opens this modal
-    /// when `dangerous`); copy differs between the two cases.
+    /// Etcher's own `DriveStatusWarningModal` — only ever shown for an
+    /// unusually-large drive (`start_flash` only opens this modal when
+    /// `dangerous`; a system drive is never selectable, so it can't reach
+    /// here — see `Status::severity`'s doc).
     fn render_confirm_flash(&mut self, ctx: &egui::Context) {
-        let Modal::ConfirmFlash {
-            drives,
-            allow_system,
-        } = &self.modal
-        else {
+        let Modal::ConfirmFlash { drives } = &self.modal else {
             return;
         };
         let devices: Vec<String> = drives.iter().map(|d| d.drive.device.clone()).collect();
-        let allow_system = *allow_system;
-        // Real copy depends on which danger triggered this: a system drive
-        // takes precedence over "just" an unusually large one.
-        let (subtitle, cta) = if allow_system {
-            (
-                self.t("confirm-system-drive-title"),
-                self.t("confirm-system-drive-cta"),
-            )
-        } else {
-            (
-                self.t("confirm-large-drive-title"),
-                self.t("confirm-large-drive-cta"),
-            )
-        };
+        let subtitle = self.t("confirm-large-drive-title");
+        let cta = self.t("confirm-large-drive-cta");
         let change_target = self.t("confirm-change-target");
         let yes_sure = self.t("confirm-yes-sure");
         let rows: Vec<(String, u64, Option<String>)> = drives
@@ -1340,7 +1312,7 @@ impl App {
 
         if confirm {
             self.modal = Modal::None;
-            self.begin_flash(devices, allow_system);
+            self.begin_flash(devices);
         } else if cancel {
             self.modal = Modal::None;
         }
@@ -1350,14 +1322,11 @@ impl App {
     /// optionally excluding one device, for the destination picker ruling
     /// out whatever was just picked as the source.
     ///
-    /// Unlike flash, a system drive is never selectable here, as either
-    /// side of a clone — per the user's direct instruction (2026-12-11).
-    /// `etcher_drives::assess` itself still marks one `selectable` (flash
-    /// allows it, behind the confirm-before-erasing modal), so this
-    /// overrides that just for clone rather than changing the shared
-    /// assessment flash also relies on. Still shown (with its "System
-    /// drive" badge) rather than filtered out entirely, same as flash's own
-    /// picker — so it's clear *why* it's missing, not just absent.
+    /// A system drive is never selectable here, same as flash: it's an
+    /// error-severity status (see `Status::severity`'s doc), so
+    /// `etcher_drives::assess` itself already marks it `selectable: false`.
+    /// Still shown (with its "System drive" badge) rather than filtered out
+    /// entirely, so it's clear *why* it's missing, not just absent.
     fn clone_candidates(&self, exclude: Option<&str>) -> Vec<AssessedDrive> {
         let drives = match &self.drives {
             Some(Ok(d)) => d.clone(),
@@ -1366,12 +1335,6 @@ impl App {
         etcher_drives::assess(drives, None)
             .into_iter()
             .filter(|d| exclude != Some(d.drive.device.as_str()))
-            .map(|mut d| {
-                if d.drive.is_system {
-                    d.selectable = false;
-                }
-                d
-            })
             .collect()
     }
 
@@ -1487,18 +1450,11 @@ impl App {
     fn begin_clone(&mut self, source: AssessedDrive, destination: CloneDestinationKind) {
         self.last_write_speed = None;
         self.operation = Operation::Clone;
-        let allow_system = matches!(&destination, CloneDestinationKind::Drive(d)
-            if d.statuses.iter().any(|s| s.status == Status::SystemDrive));
         if cfg!(target_os = "macos") {
-            self.begin_clone_in_process(source.drive.device, destination, allow_system);
+            self.begin_clone_in_process(source.drive.device, destination);
         } else {
             self.phase = Phase::Authorising;
-            clone::begin(
-                source.drive.device,
-                destination,
-                allow_system,
-                self.tx.clone(),
-            );
+            clone::begin(source.drive.device, destination, self.tx.clone());
         }
     }
 
@@ -1507,12 +1463,7 @@ impl App {
     /// `authopen` (for the source read, `etcher_drives::open_for_read`,
     /// same as the destination drive case `OpenDrives::open` already
     /// handles). See `clone::begin` for Linux/Windows.
-    fn begin_clone_in_process(
-        &mut self,
-        source_device: String,
-        destination: CloneDestinationKind,
-        allow_system: bool,
-    ) {
+    fn begin_clone_in_process(&mut self, source_device: String, destination: CloneDestinationKind) {
         let cancel = CancelToken::new();
         self.cancel = Some(cancel.clone());
         self.phase = Phase::Running {
@@ -1549,11 +1500,8 @@ impl App {
                 let (targets, open_drives): (Vec<Box<dyn Target>>, Option<OpenDrives>) =
                     match destination {
                         CloneDestinationKind::Drive(dest) => {
-                            let (open_drives, targets) = OpenDrives::open(
-                                &requirements,
-                                &[dest.drive.device],
-                                allow_system,
-                            )?;
+                            let (open_drives, targets) =
+                                OpenDrives::open(&requirements, &[dest.drive.device])?;
                             (targets, Some(open_drives))
                         }
                         CloneDestinationKind::File(path) => {

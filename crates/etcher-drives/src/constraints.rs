@@ -40,10 +40,17 @@ pub enum Status {
 impl Status {
     pub fn severity(self) -> Severity {
         match self {
-            Status::Locked | Status::TooSmall | Status::SourceDrive => Severity::Error,
-            Status::SystemDrive | Status::LargeDrive | Status::SizeNotRecommended => {
-                Severity::Warning
+            // A system drive is refused outright, like `Locked`/`TooSmall`/
+            // `SourceDrive`: there is no "I confirm" override for it, in the
+            // UI or over IPC, because the elevated helper is the only party
+            // that can actually be trusted to enforce that, and trusting a
+            // caller-supplied override bool there defeats the whole point of
+            // the helper re-checking independently (see `check_for_flash`'s
+            // doc and the module's own note above).
+            Status::Locked | Status::TooSmall | Status::SourceDrive | Status::SystemDrive => {
+                Severity::Error
             }
+            Status::LargeDrive | Status::SizeNotRecommended => Severity::Warning,
         }
     }
 

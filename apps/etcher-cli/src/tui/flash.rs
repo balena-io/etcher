@@ -310,7 +310,7 @@ fn launch(
     // Same checks the helper will make, so problems show before the prompt.
     for device in &request.devices {
         let drive = etcher_drives::find(device)?;
-        etcher_drives::check_for_flash(&drive, &request.image, request.allow_system)?;
+        etcher_drives::check_for_flash(&drive, &request.image)?;
     }
 
     let program = std::env::current_exe().map_err(|e| EtcherError::io("locating Etcher", e))?;

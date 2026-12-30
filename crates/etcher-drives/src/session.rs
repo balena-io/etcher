@@ -4,7 +4,7 @@
 
 use etcher_core::{ErrorCode, EtcherError, Result};
 
-use crate::constraints::{ImageRequirements, Severity, Status, statuses};
+use crate::constraints::{ImageRequirements, Severity, statuses};
 use crate::target::BlockDevice;
 use crate::{Drive, platform};
 
@@ -59,10 +59,12 @@ pub fn find(device: &str) -> Result<Drive> {
         })
 }
 
-/// Refuses drives that must not be written with this image: errors
-/// (locked, too small, holds the image) always, system drives unless
-/// `allow_system` is set.
-pub fn check_for_flash(drive: &Drive, image: &ImageRequirements, allow_system: bool) -> Result<()> {
+/// Refuses drives that must not be written with this image: locked, too
+/// small, holds the image, or looks like a system drive. None of these has
+/// an override: a system drive is refused unconditionally, the same as any
+/// other error-severity status (see `Status::severity`'s doc) — there is no
+/// caller-supplied flag here for the UI to get wrong or an attacker to spoof.
+pub fn check_for_flash(drive: &Drive, image: &ImageRequirements) -> Result<()> {
     let found = statuses(drive, Some(image), true);
     let errors: Vec<&str> = found
         .iter()
@@ -73,15 +75,6 @@ pub fn check_for_flash(drive: &Drive, image: &ImageRequirements, allow_system: b
         return Err(EtcherError::new(
             ErrorCode::InvalidDestination,
             format!("{} cannot be written: {}", drive.device, errors.join(", ")),
-        ));
-    }
-    if found.contains(&Status::SystemDrive) && !allow_system {
-        return Err(EtcherError::new(
-            ErrorCode::Precondition,
-            format!(
-                "{} looks like a system drive (internal, not removable); writing to it needs explicit confirmation",
-                drive.device
-            ),
         ));
     }
     Ok(())
@@ -134,12 +127,13 @@ mod tests {
     }
 
     #[test]
-    fn refuses_errors_and_unconfirmed_system_drives() {
-        assert!(check_for_flash(&drive(10_000, false), &image(1_000), false).is_ok());
-        let small = check_for_flash(&drive(100, false), &image(1_000), true).unwrap_err();
+    fn refuses_errors_and_system_drives_unconditionally() {
+        assert!(check_for_flash(&drive(10_000, false), &image(1_000)).is_ok());
+        let small = check_for_flash(&drive(100, false), &image(1_000)).unwrap_err();
         assert_eq!(small.code, ErrorCode::InvalidDestination);
-        let system = check_for_flash(&drive(10_000, true), &image(1_000), false).unwrap_err();
-        assert_eq!(system.code, ErrorCode::Precondition);
-        assert!(check_for_flash(&drive(10_000, true), &image(1_000), true).is_ok());
+        // No override: a system drive is refused the same way a too-small
+        // one is, with no flag that can make this succeed.
+        let system = check_for_flash(&drive(10_000, true), &image(1_000)).unwrap_err();
+        assert_eq!(system.code, ErrorCode::InvalidDestination);
     }
 }

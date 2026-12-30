@@ -44,8 +44,6 @@ pub enum Request {
         image: StreamedImage,
         devices: Vec<String>,
         verify: bool,
-        /// The user confirmed writing to a system drive.
-        allow_system: bool,
     },
     /// Read `source_device` raw and write it to `destination`. Unlike
     /// `Flash`, nothing streams from the terminal UI to the helper first —
@@ -57,8 +55,6 @@ pub enum Request {
         /// Ignored (forced off) when `destination` is `File`: there's
         /// nothing to read back and compare against over a one-way stream.
         verify: bool,
-        /// The user confirmed writing to a system drive.
-        allow_system: bool,
     },
     /// Stops whatever `Flash` or `Clone` request is running. For `Flash`
     /// (and a `Clone` with a `Drive` destination), this rides in on the
@@ -580,7 +576,6 @@ mod tests {
                 token_path: "/tmp/token".into(),
             },
             verify: false,
-            allow_system: false,
         };
         let text = serde_json::to_string(&request).unwrap();
         let back: Request = serde_json::from_str(&text).unwrap();
@@ -589,13 +584,11 @@ mod tests {
                 source_device,
                 destination: CloneDestination::File { addr, token_path },
                 verify,
-                allow_system,
             } => {
                 assert_eq!(source_device, "/dev/disk4");
                 assert_eq!(addr, "127.0.0.1:9");
                 assert_eq!(token_path, "/tmp/token");
                 assert!(!verify);
-                assert!(!allow_system);
             }
             other => panic!("expected a File clone request, got {other:?}"),
         }

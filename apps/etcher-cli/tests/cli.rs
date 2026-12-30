@@ -566,7 +566,6 @@ fn helper_talks_the_ipc_protocol_and_refuses_bad_requests() {
         },
         devices: vec!["/dev/etcher-does-not-exist".into()],
         verify: true,
-        allow_system: false,
     })
     .unwrap();
     let event: Event = conn.recv().unwrap().expect("an event");

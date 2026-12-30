@@ -40,7 +40,6 @@ pub fn run(connect: &str, token_file: &Path, background: bool) -> Result<Exit> {
                 image,
                 devices,
                 verify,
-                allow_system,
             } => {
                 let cancel = CancelToken::new();
                 let (stream, root_position) = conn.into_image_stream(cancel.clone());
@@ -54,21 +53,12 @@ pub fn run(connect: &str, token_file: &Path, background: bool) -> Result<Exit> {
                         .as_ref()
                         .map(|ranges| ranges.iter().map(|&r| r.into()).collect()),
                 };
-                flash(
-                    &image,
-                    source,
-                    &devices,
-                    verify,
-                    allow_system,
-                    &*events,
-                    &cancel,
-                )
+                flash(&image, source, &devices, verify, &*events, &cancel)
             }
             Request::Clone {
                 source_device,
                 destination,
                 verify,
-                allow_system,
             } => {
                 let cancel = CancelToken::new();
                 // Unlike `Flash`, nothing streams from the terminal UI to
@@ -92,14 +82,7 @@ pub fn run(connect: &str, token_file: &Path, background: bool) -> Result<Exit> {
                         }
                     }
                 });
-                clone(
-                    &source_device,
-                    &destination,
-                    verify,
-                    allow_system,
-                    &*events,
-                    &cancel,
-                )
+                clone(&source_device, &destination, verify, &*events, &cancel)
             }
             _ => Err(EtcherError::new(
                 ErrorCode::Precondition,
@@ -182,7 +165,6 @@ fn flash(
     source: Source,
     devices: &[String],
     verify: bool,
-    allow_system: bool,
     events: &dyn EventSink,
     cancel: &CancelToken,
 ) -> Result<()> {
@@ -194,7 +176,7 @@ fn flash(
         recommended_drive_size: image.recommended_drive_size,
         block_map: None, // only used for size/compatibility checks here
     };
-    let (drives, targets) = OpenDrives::open(&requirements, devices, allow_system)?;
+    let (drives, targets) = OpenDrives::open(&requirements, devices)?;
     let options = FlashOptions {
         verify,
         ..FlashOptions::default()
@@ -213,7 +195,6 @@ fn clone(
     source_device: &str,
     destination: &CloneDestination,
     verify: bool,
-    allow_system: bool,
     events: &dyn EventSink,
     cancel: &CancelToken,
 ) -> Result<()> {
@@ -244,8 +225,7 @@ fn clone(
                 size: Some(source_drive.size),
                 ..Default::default()
             };
-            let (drives, targets) =
-                OpenDrives::open(&requirements, std::slice::from_ref(device), allow_system)?;
+            let (drives, targets) = OpenDrives::open(&requirements, std::slice::from_ref(device))?;
             let options = FlashOptions {
                 verify,
                 ..FlashOptions::default()

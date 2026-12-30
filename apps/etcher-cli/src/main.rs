@@ -237,10 +237,6 @@ struct FlashArgs {
     /// Confirm erasing drives and overwriting existing files.
     #[arg(short = 'y', long)]
     yes: bool,
-
-    /// Allow writing to drives that look like system drives.
-    #[arg(long)]
-    allow_system_drive: bool,
 }
 
 #[derive(clap::Args)]
@@ -271,10 +267,6 @@ struct CloneArgs {
     /// Confirm erasing drives and overwriting existing files.
     #[arg(short = 'y', long)]
     yes: bool,
-
-    /// Allow writing to drives that look like system drives.
-    #[arg(long)]
-    allow_system_drive: bool,
 }
 
 /// Process exit codes. Part of the CLI contract for agents: do not renumber.
@@ -344,7 +336,7 @@ fn run(cli: &Cli) -> ExitCode {
     let log_file = match command {
         Command::Helper { log_file, .. } => log_file.clone(),
         #[cfg(feature = "tui")]
-        Command::Tui { .. } => Some(tui::log_path()),
+        Command::Tui { .. } => tui::log_path(),
         _ => None,
     };
     init_logging(cli.verbose, log_file.as_deref());
@@ -459,7 +451,7 @@ fn notify_update(rx: std::sync::mpsc::Receiver<Option<update::UpdateNotice>>) {
 fn no_command(cli: &Cli) -> ExitCode {
     #[cfg(feature = "tui")]
     if !cli.json && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-        init_logging(cli.verbose, Some(&tui::log_path()));
+        init_logging(cli.verbose, tui::log_path().as_deref());
         return finish(cli, tui::run(None, false));
     }
     #[cfg(feature = "gui")]
@@ -543,13 +535,11 @@ fn init_logging(verbose: u8, log_file: Option<&Path>) {
     };
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default));
-    let file = log_file.and_then(|path| {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .ok()
-    });
+    // `safe_fs` refuses to follow a symlink planted at `path` ahead of
+    // time, instead of this call (possibly privileged, for the elevated
+    // helper's own log) blindly appending through it to an attacker-chosen
+    // file.
+    let file = log_file.and_then(|path| etcher_core::safe_fs::open_append_no_follow(path).ok());
     match file {
         Some(file) => tracing_subscriber::fmt()
             .with_env_filter(filter)
@@ -845,7 +835,6 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
         options,
         image.metadata().name.clone(),
         json_events,
-        args.allow_system_drive,
         &cancel,
     );
     telemetry::record(telemetry::Event::FlashFinished {
@@ -973,7 +962,6 @@ fn write_source(
     options: FlashOptions,
     progress_name: String,
     json_events: Option<Arc<dyn EventSink>>,
-    allow_system_drive: bool,
     cancel: &CancelToken,
 ) -> Result<Exit, EtcherError> {
     let mut targets: Vec<Box<dyn Target>> = Vec::new();
@@ -986,7 +974,7 @@ fn write_source(
         None
     } else {
         let names: Vec<String> = devices.iter().map(|d| d.display().to_string()).collect();
-        let (drives, drive_targets) = OpenDrives::open(requirements, &names, allow_system_drive)?;
+        let (drives, drive_targets) = OpenDrives::open(requirements, &names)?;
         targets.extend(drive_targets);
         Some(drives)
     };
@@ -1197,7 +1185,6 @@ fn run_clone(args: &CloneArgs, json: bool) -> Result<Exit, EtcherError> {
             source_drive.description, source_drive.device
         ),
         json_events,
-        args.allow_system_drive,
         &cancel,
     );
     telemetry::record(telemetry::Event::CloneFinished {

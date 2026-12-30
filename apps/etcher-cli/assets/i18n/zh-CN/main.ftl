@@ -13,8 +13,6 @@ common-ok = 好
 confirm-warning = 请注意！
 confirm-change-target = 更改目标
 confirm-yes-sure = 我确定
-confirm-system-drive-title = 您将要擦除系统盘
-confirm-system-drive-cta = 您确定要烧录到系统盘吗？
 confirm-large-drive-title = 您即将擦除一个非常大的磁盘
 confirm-large-drive-cta = 您确定所选磁盘不是存储磁盘吗？
 

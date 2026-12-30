@@ -20,7 +20,6 @@ impl OpenDrives {
     pub fn open(
         requirements: &ImageRequirements,
         devices: &[String],
-        allow_system: bool,
     ) -> Result<(Self, Vec<Box<dyn Target>>)> {
         // macOS gets authorization per device, from `authopen`, when it
         // actually opens one (see `etcher_drives::macos::open_device`); it
@@ -48,7 +47,7 @@ impl OpenDrives {
                     format!("{device} is listed more than once"),
                 ));
             }
-            etcher_drives::check_for_flash(&drive, requirements, allow_system)?;
+            etcher_drives::check_for_flash(&drive, requirements)?;
             drives.push(drive);
         }
         let mut sessions = Vec::new();

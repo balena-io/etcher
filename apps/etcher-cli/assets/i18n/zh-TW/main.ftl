@@ -10,8 +10,6 @@ common-ok = 好
 confirm-warning = 請注意！
 confirm-change-target = 更改目標
 confirm-yes-sure = 我確定
-confirm-system-drive-title = 您將要格式化系統分割區
-confirm-system-drive-cta = 您確定要燒錄到系統分割區嗎？
 confirm-large-drive-title = 您即將格式化一個非常大的磁碟
 confirm-large-drive-cta = 您確定所選磁碟不是儲存資料的磁碟嗎？
 

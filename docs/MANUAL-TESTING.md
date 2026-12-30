@@ -27,8 +27,7 @@ There are three front ends over the same library crates — the CLI, the termina
 - [ ] Select a drive smaller than the image ("Too small") and one smaller than the image's recommended size but still big enough ("Not recommended" warning, not a refusal)
 - [ ] Select a drive the image file itself lives on ("Source drive"), and confirm it's refused
 - [ ] Select an unusually large (> 128 GB) drive and confirm the "Large drive" warning appears but doesn't block the flash
-- [ ] Select a drive that looks like a system/internal drive; confirm it's refused by default, and that the CLI's `--allow-system-drive` (or the GUI's confirm-flash modal, which appears automatically for a dangerous destination) is required to proceed
-- [ ] Select several drives where only one is a system drive; confirm the whole flash is still treated as "dangerous" (GUI: `allow_system` is true if *any* selected drive is)
+- [ ] Select a drive that looks like a system/internal drive; confirm it's shown in the list (with its "System drive" badge) but cannot be selected, in the GUI drive picker, the TUI drive picker, and `etcher drives list --all`. There is no override, in the UI or on the CLI: it is refused unconditionally, the same as a locked or too-small drive.
 
 ## Flashing process
 

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use etcher_core::{Event, Result};
-use etcher_drives::{ImageRequirements, Severity, Status};
+use etcher_drives::{ImageRequirements, Severity};
 use etcher_image::{BalenaBoot, Image, SOURCE_EXTENSIONS, SourceMetadata};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -674,14 +674,10 @@ impl App {
                 lines.push(Line::styled(text, theme::WARN));
             }
         }
-        let allow_system = drives
-            .iter()
-            .any(|d| d.statuses.iter().any(|s| s.status == Status::SystemDrive));
         self.modal = Some(Modal::ConfirmFlash {
             request: flash::Request {
                 image: requirements,
                 devices,
-                allow_system,
                 // Filled in by `start_flash` once this is actually
                 // confirmed, not here (see `image_temp`'s doc comment).
                 download: None,

@@ -36,7 +36,6 @@ pub fn begin(
     path: PathBuf,
     metadata: SourceMetadata,
     devices: Vec<String>,
-    allow_system: bool,
     download: Option<(Arc<DownloadState>, u64)>,
     tx: std::sync::mpsc::Sender<Msg>,
 ) {
@@ -47,7 +46,7 @@ pub fn begin(
             // prompt (mirrors `tui::flash::launch`).
             for device in &devices {
                 let drive = etcher_drives::find(device)?;
-                etcher_drives::check_for_flash(&drive, &image, allow_system)?;
+                etcher_drives::check_for_flash(&drive, &image)?;
             }
 
             let program =
@@ -69,7 +68,6 @@ pub fn begin(
             let request = crate::flash_client::Request {
                 image,
                 devices,
-                allow_system,
                 download,
             };
             let connected_tx = tx.clone();

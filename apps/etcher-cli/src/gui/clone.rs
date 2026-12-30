@@ -20,7 +20,6 @@ use crate::flash_client::{CloneRequest, CloneRequestDestination};
 pub fn begin(
     source_device: String,
     destination: CloneDestinationKind,
-    allow_system: bool,
     tx: std::sync::mpsc::Sender<Msg>,
 ) {
     std::thread::spawn(move || {
@@ -51,7 +50,6 @@ pub fn begin(
             let request = CloneRequest {
                 source_device,
                 destination,
-                allow_system,
             };
             let connected_tx = tx.clone();
             let event_tx = tx.clone();
