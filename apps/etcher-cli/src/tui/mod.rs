@@ -52,6 +52,14 @@ pub enum Msg {
     /// The elevated helper connected: the flash is under way.
     FlashConnected,
     Flash(Event),
+    /// A newer release was found by the background update check (see
+    /// `crate::update`). Sent at most once per run.
+    UpdateAvailable(crate::update::UpdateNotice),
+    /// `App::begin_update_apply`'s background thread reached a new
+    /// download/verify stage — just the label, for a status line.
+    UpdateApplyStage(String),
+    /// `App::begin_update_apply`'s background thread finished, either way.
+    UpdateApplyDone(Result<crate::update::apply::Applied>),
 }
 
 pub type Tx = mpsc::Sender<Msg>;
@@ -70,6 +78,7 @@ pub fn run(image: Option<PathBuf>, json: bool) -> Result<Exit> {
         ));
     }
     let (tx, rx) = mpsc::channel();
+    spawn_update_check(tx.clone());
     let mut app = app::App::new(tx);
     if let Some(path) = image {
         app.open_image(path);
@@ -81,6 +90,22 @@ pub fn run(image: Option<PathBuf>, json: bool) -> Result<Exit> {
     let result = event_loop(&mut terminal, &mut app, &rx);
     ratatui::restore();
     result.map(|()| Exit::Success)
+}
+
+/// Forwards `update::spawn_check`'s one-shot result onto the same `Msg`
+/// channel everything else here uses, instead of giving the event loop a
+/// second receiver to poll: `event_loop` already drains `rx` every tick, so
+/// this is the smallest way to plug it in. A long-running TUI session needs
+/// no bounded wait the way the CLI's one-shot commands do (see `main.rs`'s
+/// `notify_update`) — whenever the background check finishes, this just
+/// sends it along.
+fn spawn_update_check(tx: Tx) {
+    let rx = crate::update::spawn_check(env!("CARGO_PKG_VERSION"));
+    std::thread::spawn(move || {
+        if let Ok(Some(notice)) = rx.recv() {
+            let _ = tx.send(Msg::UpdateAvailable(notice));
+        }
+    });
 }
 
 fn event_loop(
