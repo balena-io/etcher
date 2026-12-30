@@ -49,10 +49,7 @@ fn open_no_follow(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
     // same-level local attacker (this module's whole threat model) doesn't
     // have, unlike Unix, which is why the remaining race is accepted here.
     if is_symlink(path) {
-        return Err(io::Error::new(
-            io::ErrorKind::Other,
-            "refusing to follow a symlink",
-        ));
+        return Err(io::Error::other("refusing to follow a symlink"));
     }
     options.open(path)
 }

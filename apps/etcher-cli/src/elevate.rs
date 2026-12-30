@@ -466,11 +466,17 @@ mod windows_tests {
     fn split_argv(cmdline: &str) -> Vec<String> {
         let mut args = Vec::new();
         let mut cur = String::new();
+        // Whether the current argument has actually been entered yet — not
+        // just whether `cur` is non-empty, since a quoted empty argument
+        // (`""`) is a real, present argument with no characters in it.
+        // Tracking only `cur.is_empty()` would silently drop it instead.
+        let mut in_arg = false;
         let mut chars = cmdline.chars().peekable();
         let mut in_quotes = false;
         while let Some(c) = chars.next() {
             match c {
                 '\\' => {
+                    in_arg = true;
                     let mut n = 1;
                     while chars.peek() == Some(&'\\') {
                         chars.next();
@@ -488,16 +494,23 @@ mod windows_tests {
                         cur.push_str(&"\\".repeat(n));
                     }
                 }
-                '"' => in_quotes = !in_quotes,
+                '"' => {
+                    in_arg = true;
+                    in_quotes = !in_quotes;
+                }
                 ' ' | '\t' if !in_quotes => {
-                    if !cur.is_empty() {
+                    if in_arg {
                         args.push(std::mem::take(&mut cur));
+                        in_arg = false;
                     }
                 }
-                c => cur.push(c),
+                c => {
+                    in_arg = true;
+                    cur.push(c);
+                }
             }
         }
-        if !cur.is_empty() {
+        if in_arg {
             args.push(cur);
         }
         args
