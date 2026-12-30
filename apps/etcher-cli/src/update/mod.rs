@@ -23,23 +23,35 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const DISABLE_ENV: &str = "ETCHER_DISABLE_UPDATE_CHECK";
 const CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The GitHub API base for this repo's releases — overridable (test-only;
-/// not documented for real use, same spirit as
-/// `ETCHER_ALLOW_VIRTUAL_DRIVES`) so a test can point this whole module at
-/// a local mock server instead of touching the real network on every CI
-/// run. Production always gets the real default.
+/// The GitHub API base for this repo's releases — overridable in a debug
+/// build only, so a test or a developer can point this whole module at a
+/// local mock server instead of touching the real network. `find_asset`
+/// pins a release asset's URL against [`download_prefix`], which this same
+/// override controls: a release build honoring it unconditionally would
+/// let anything able to set this process's environment (not full code
+/// execution, just an env var) redirect both the release-metadata source
+/// and the trust anchor the installer's URL is checked against, for an
+/// installer that then runs with the user's own privileges. A real build
+/// always gets the real default.
 pub(crate) fn api_base() -> String {
-    std::env::var("ETCHER_UPDATE_API_BASE")
-        .unwrap_or_else(|_| "https://api.github.com/repos/balena-io/etcher".to_string())
+    #[cfg(debug_assertions)]
+    if let Ok(base) = std::env::var("ETCHER_UPDATE_API_BASE") {
+        return base;
+    }
+    "https://api.github.com/repos/balena-io/etcher".to_string()
 }
 
 /// Same idea as [`api_base`], for the asset-download URL prefix `apply`'s
 /// `find_asset` pins against — a real release's assets always live under
-/// GitHub's own `releases/download/{tag}/` path; a test substitutes its
-/// mock server's own path instead, consistently with `api_base`.
+/// GitHub's own `releases/download/{tag}/` path; a debug build can
+/// substitute a mock server's own path instead, consistently with
+/// `api_base`.
 pub(crate) fn download_prefix() -> String {
-    std::env::var("ETCHER_UPDATE_DOWNLOAD_PREFIX")
-        .unwrap_or_else(|_| "https://github.com/balena-io/etcher/releases/download/".to_string())
+    #[cfg(debug_assertions)]
+    if let Ok(prefix) = std::env::var("ETCHER_UPDATE_DOWNLOAD_PREFIX") {
+        return prefix;
+    }
+    "https://github.com/balena-io/etcher/releases/download/".to_string()
 }
 
 /// A newer release than the one running, if the check found one.
