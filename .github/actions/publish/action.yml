@@ -1,5 +1,6 @@
 ---
 name: package and publish GitHub (draft) release
+description: "Packages and publishes a GitHub (draft) release for the etcher project"
 # https://github.com/product-os/flowzone/tree/master/.github/actions
 #
 # Rewritten (2026-12-11) for the Rust rewrite: a single `etcher` binary
@@ -14,18 +15,18 @@ name: package and publish GitHub (draft) release
 # these steps run.
 inputs:
   json:
-    description: 'JSON stringified object containing all the inputs from the calling workflow'
+    description: "JSON stringified object containing all the inputs from the calling workflow"
     required: true
   secrets:
-    description: 'JSON stringified object containing all the secrets from the calling workflow'
+    description: "JSON stringified object containing all the secrets from the calling workflow"
     required: true
   variables:
-    description: 'JSON stringified object containing all the variables from the calling workflow'
+    description: "JSON stringified object containing all the variables from the calling workflow"
     required: false
 
 runs:
   # https://docs.github.com/en/actions/creating-actions/creating-a-composite-action
-  using: 'composite'
+  using: "composite"
   steps:
     - name: Determine application version and host arch
       id: version
@@ -171,6 +172,15 @@ runs:
       run: |
         set -euo pipefail
         PATH="/c/Program Files/DigiCert/DigiCert One Signing Manager Tools:${PATH}"
+        # The old Electron pipeline ran certsync and the actual signtool call
+        # back-to-back in one shell step; we'd split them across separate
+        # steps (with a `cargo build`/`cargo wix` in between), and signtool
+        # then couldn't find the cert at all ("No certificates were found
+        # that met all the given criteria") despite certsync having
+        # succeeded earlier in the job. Re-sync here, immediately before
+        # signing, rather than trust it survives the process boundary.
+        smctl.exe windows certsync
+        /c/Windows/System32/certutil.exe -csp "DigiCert Signing Manager KSP" -key -user
         # The old action hardcoded a `${runner_arch}` bash variable here,
         # which is unset (the real value is `$RUNNER_ARCH`, e.g. `X64`) —
         # that line silently did nothing before, it just happened not to
@@ -182,11 +192,16 @@ runs:
           echo "::error::signtool.exe not found under Windows Kits" >&2
           exit 1
         fi
+        echo "Using signtool: ${SIGNTOOL}"
         "${SIGNTOOL}" sign \
           -sha1 "${SM_CODE_SIGNING_CERT_SHA1_HASH}" \
           -tr "${TIMESTAMP_SERVER}" -td sha256 -fd sha256 -d balena-etcher \
           target/release/etcher.exe
       env:
+        SM_CLIENT_CERT_PASSWORD: ${{ fromJSON(inputs.secrets).SM_CLIENT_CERT_PASSWORD }}
+        SM_CLIENT_CERT_FILE: '${{ runner.temp }}\Certificate_pkcs12.p12'
+        SM_HOST: ${{ fromJSON(inputs.secrets).SM_HOST }}
+        SM_API_KEY: ${{ fromJSON(inputs.secrets).SM_API_KEY }}
         SM_CODE_SIGNING_CERT_SHA1_HASH: ${{ fromJSON(inputs.secrets).SM_CODE_SIGNING_CERT_SHA1_HASH }}
         TIMESTAMP_SERVER: http://timestamp.digicert.com
 
@@ -195,12 +210,20 @@ runs:
       shell: bash
       run: |
         cargo install cargo-wix --locked
-        # --no-build: reuse the binary already built with --features gui
-        # above. Without it, cargo-wix runs its own plain `cargo build
-        # --release` first, which would silently overwrite it with a
-        # default-features (no GUI) binary.
-        cargo wix -p etcher-cli --no-build --nocapture --install-version "${VERSION}" \
-          --output "target/wix/Etcher-${VERSION}-x64.msi"
+        # cargo-wix's stock template (apps/etcher-cli/wix/main.wxs) refers to
+        # `wix\License.rtf` expecting the WiX toolset to run with the crate
+        # directory as its working directory — true when you `cd` into a
+        # crate and run `cargo wix` with no args, but not when invoked with
+        # `-p` from the workspace root as we did here, which left `light.exe`
+        # looking for `wix\License.rtf` relative to the repo root instead and
+        # failing with "the system cannot find the file". `cd` into the
+        # crate so that assumption holds, same as a plain local `cargo wix`.
+        # `-p`/`--package` is still required even from inside the crate's own
+        # directory: cargo-wix refuses to guess which workspace member to
+        # build ("Workspace detected. Please pass a package name.").
+        ( cd apps/etcher-cli && \
+          cargo wix -p etcher-cli --no-build --nocapture --install-version "${VERSION}" \
+            --output "../../target/wix/Etcher-${VERSION}-x64.msi" )
       env:
         VERSION: ${{ steps.version.outputs.version }}
 
@@ -210,13 +233,22 @@ runs:
       run: |
         set -euo pipefail
         PATH="/c/Program Files/DigiCert/DigiCert One Signing Manager Tools:${PATH}"
+        # See "Sign etcher.exe"'s comment: re-sync in the same step/process
+        # as the signtool call rather than trust an earlier step's sync.
+        smctl.exe windows certsync
+        /c/Windows/System32/certutil.exe -csp "DigiCert Signing Manager KSP" -key -user
         SIGNTOOL="$(find '/c/Program Files (x86)/Windows Kits/10/bin' -iname signtool.exe -path '*x64*' | sort -V | tail -1)"
+        echo "Using signtool: ${SIGNTOOL}"
         "${SIGNTOOL}" sign \
           -sha1 "${SM_CODE_SIGNING_CERT_SHA1_HASH}" \
           -tr "${TIMESTAMP_SERVER}" -td sha256 -fd sha256 -d balena-etcher \
           "target/wix/Etcher-${VERSION}-x64.msi"
       env:
         VERSION: ${{ steps.version.outputs.version }}
+        SM_CLIENT_CERT_PASSWORD: ${{ fromJSON(inputs.secrets).SM_CLIENT_CERT_PASSWORD }}
+        SM_CLIENT_CERT_FILE: '${{ runner.temp }}\Certificate_pkcs12.p12'
+        SM_HOST: ${{ fromJSON(inputs.secrets).SM_HOST }}
+        SM_API_KEY: ${{ fromJSON(inputs.secrets).SM_API_KEY }}
         SM_CODE_SIGNING_CERT_SHA1_HASH: ${{ fromJSON(inputs.secrets).SM_CODE_SIGNING_CERT_SHA1_HASH }}
         TIMESTAMP_SERVER: http://timestamp.digicert.com
 
@@ -234,6 +266,14 @@ runs:
         CERTIFICATE_P12=certificate.p12
 
         echo "$CERTIFICATE_P12_B64" | base64 --decode > "$CERTIFICATE_P12"
+        # Diagnostic only, never the secret itself: a real .p12 is a binary
+        # PKCS12 structure a few KB in size. If this comes out empty, tiny,
+        # or not recognised as PKCS12 at all, the secret or its decode is the
+        # problem rather than `security import`'s password check.
+        echo "decoded .p12 size: $(wc -c < "$CERTIFICATE_P12") bytes"
+        openssl asn1parse -inform DER -in "$CERTIFICATE_P12" -noout \
+          && echo "decoded .p12 parses as valid DER/ASN.1" \
+          || echo "::warning::decoded .p12 does NOT parse as valid DER/ASN.1 — decode is corrupt"
 
         security create-keychain -p actions $KEY_CHAIN
         security default-keychain -s $KEY_CHAIN
