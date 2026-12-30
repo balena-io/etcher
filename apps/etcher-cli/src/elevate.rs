@@ -286,6 +286,47 @@ pub fn run_elevated_and_wait(program: &Path, args: &[String]) -> Result<u32> {
     Ok(code)
 }
 
+/// Quotes `arg` for Windows's `CommandLineToArgvW`-style argv parsing
+/// (which the elevated child, like every ordinary Windows process, uses to
+/// split `lpParameters` back into arguments): wraps it in quotes if it
+/// contains a space, tab or `"`, doubling each backslash that immediately
+/// precedes a quote (or ends the argument) and escaping every literal `"`
+/// as `\"`. The same algorithm `std::process::Command` uses internally on
+/// Windows — reimplemented here only because `ShellExecuteExW` takes one
+/// pre-built `lpParameters` string, not a real argv `Command` could quote
+/// for us itself.
+#[cfg(windows)]
+fn quote_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains(['"', ' ', '\t']) {
+        return arg.to_string();
+    }
+    let mut quoted = String::from("\"");
+    let mut chars = arg.chars().peekable();
+    loop {
+        let mut backslashes = 0;
+        while chars.peek() == Some(&'\\') {
+            chars.next();
+            backslashes += 1;
+        }
+        match chars.next() {
+            Some('"') => {
+                quoted.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                quoted.push('"');
+            }
+            Some(c) => {
+                quoted.extend(std::iter::repeat_n('\\', backslashes));
+                quoted.push(c);
+            }
+            None => {
+                quoted.extend(std::iter::repeat_n('\\', backslashes * 2));
+                break;
+            }
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
 #[cfg(windows)]
 fn runas_spawn(program: &Path, args: &[String]) -> Result<Elevated> {
     use std::os::windows::io::FromRawHandle;
@@ -301,11 +342,21 @@ fn runas_spawn(program: &Path, args: &[String]) -> Result<Elevated> {
     };
     let verb = wide("runas");
     let file = wide(&program.to_string_lossy());
-    // Arguments are an address and temp-file paths: quote them for spaces.
+    // Arguments are an address and temp-file paths: quoted for spaces, and
+    // properly escaped for an embedded quote — not just wrapped in one.
+    // `lpParameters` is a single string the elevated child's own argv
+    // parser splits back up (unlike `sudo_spawn`/`pkexec_spawn`, which pass
+    // real argv via `std::process::Command::arg`, no string-building at
+    // all); a value containing a literal `"` with no escaping closes the
+    // quoted field early and lets the rest of that value be parsed as
+    // extra, attacker-chosen arguments (e.g. a crafted TEMP/TMP directory
+    // redirecting what the elevated helper connects to/authenticates
+    // against). `quote_arg` follows the same escaping rule
+    // `std::process::Command` itself uses on Windows.
     let params = wide(
         &args
             .iter()
-            .map(|a| format!("\"{a}\""))
+            .map(|a| quote_arg(a))
             .collect::<Vec<_>>()
             .join(" "),
     );
@@ -401,5 +452,87 @@ mod tests {
                 None => std::env::remove_var("PATH"),
             }
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// Splits a Windows command line the same way `CommandLineToArgvW`
+    /// (and every ordinary Windows process's own argv parsing) does, so
+    /// these tests can check that `quote_arg` round-trips instead of just
+    /// eyeballing its output.
+    fn split_argv(cmdline: &str) -> Vec<String> {
+        let mut args = Vec::new();
+        let mut cur = String::new();
+        let mut chars = cmdline.chars().peekable();
+        let mut in_quotes = false;
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => {
+                    let mut n = 1;
+                    while chars.peek() == Some(&'\\') {
+                        chars.next();
+                        n += 1;
+                    }
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        cur.push_str(&"\\".repeat(n / 2));
+                        if n % 2 == 1 {
+                            cur.push('"');
+                        } else {
+                            in_quotes = !in_quotes;
+                        }
+                    } else {
+                        cur.push_str(&"\\".repeat(n));
+                    }
+                }
+                '"' => in_quotes = !in_quotes,
+                ' ' | '\t' if !in_quotes => {
+                    if !cur.is_empty() {
+                        args.push(std::mem::take(&mut cur));
+                    }
+                }
+                c => cur.push(c),
+            }
+        }
+        if !cur.is_empty() {
+            args.push(cur);
+        }
+        args
+    }
+
+    fn round_trips(arg: &str) {
+        let joined = format!("prog {}", quote_arg(arg));
+        assert_eq!(
+            split_argv(&joined),
+            vec!["prog".to_string(), arg.to_string()]
+        );
+    }
+
+    #[test]
+    fn plain_and_spaced_args_round_trip() {
+        round_trips("plain");
+        round_trips("has space");
+        round_trips("");
+    }
+
+    #[test]
+    fn a_quote_inside_an_argument_does_not_break_out_into_a_new_argument() {
+        // Before this fix, an unescaped `"` here closed the quoted field
+        // early: everything after it would have been parsed as additional,
+        // attacker-chosen arguments by the elevated child, rather than
+        // staying part of this one value.
+        round_trips("C:\\temp\\path with space\\and\"quote");
+        round_trips("\"");
+        round_trips("a\" --evil-arg");
+    }
+
+    #[test]
+    fn backslashes_before_a_quote_are_doubled() {
+        round_trips("trailing\\");
+        round_trips("a\\\\b");
+        round_trips("ends in backslash\\");
     }
 }

@@ -336,7 +336,9 @@ enum Modal {
     /// listed. A system drive is never selectable in the first place (see
     /// `Status::severity`'s doc), so there is nothing to confirm beyond
     /// the ordinary erase warning here.
-    ConfirmFlash { drives: Vec<AssessedDrive> },
+    ConfirmFlash {
+        drives: Vec<AssessedDrive>,
+    },
     /// Clone: confirm before erasing/overwriting `destination` — always
     /// shown, same as `ConfirmFlash`, not just for a dangerous destination.
     /// Boxed: `AssessedDrive` is large enough on its own to make this the
@@ -1119,7 +1121,13 @@ impl App {
             self.begin_flash_in_process(path, devices, download);
         } else {
             self.phase = Phase::Authorising;
-            flash::begin(path, image.metadata.clone(), devices, download, self.tx.clone());
+            flash::begin(
+                path,
+                image.metadata.clone(),
+                devices,
+                download,
+                self.tx.clone(),
+            );
         }
     }
 

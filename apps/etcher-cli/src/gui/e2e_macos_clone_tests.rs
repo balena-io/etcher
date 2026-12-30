@@ -176,7 +176,10 @@ fn gui_clone_drive_to_file_on_a_real_virtual_drive() {
     let out = dir.path().join("clone-out.img");
 
     let mut app = App::new_without_poller();
-    app.begin_clone_in_process(drive.device.clone(), CloneDestinationKind::File(out.clone()));
+    app.begin_clone_in_process(
+        drive.device.clone(),
+        CloneDestinationKind::File(out.clone()),
+    );
     wait_for_finish(&mut app);
 
     assert!(
@@ -213,7 +216,10 @@ fn gui_clone_drive_to_drive_on_two_real_virtual_drives() {
     let dest_assessed = etcher_drives::assess(vec![dest_drive], None).remove(0);
 
     let mut app = App::new_without_poller();
-    app.begin_clone_in_process(source.device.clone(), CloneDestinationKind::Drive(dest_assessed));
+    app.begin_clone_in_process(
+        source.device.clone(),
+        CloneDestinationKind::Drive(dest_assessed),
+    );
     wait_for_finish(&mut app);
 
     assert!(

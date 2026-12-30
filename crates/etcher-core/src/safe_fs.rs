@@ -150,11 +150,17 @@ mod tests {
         let path = dir.path().join("log.txt");
         {
             use std::io::Write;
-            open_append_no_follow(&path).unwrap().write_all(b"a").unwrap();
+            open_append_no_follow(&path)
+                .unwrap()
+                .write_all(b"a")
+                .unwrap();
         }
         {
             use std::io::Write;
-            open_append_no_follow(&path).unwrap().write_all(b"b").unwrap();
+            open_append_no_follow(&path)
+                .unwrap()
+                .write_all(b"b")
+                .unwrap();
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "ab");
     }
