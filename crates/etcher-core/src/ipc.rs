@@ -16,7 +16,7 @@
 //! This replaces Etcher's helper WebSocket, which any local process could
 //! connect to (`etcher/lib/util/api.ts`: `ETCHER_SERVER_ID` is never checked).
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -137,6 +137,13 @@ const FRAME_HEADER: usize = 12;
 const FRAME_CANCEL: u32 = u32::MAX;
 const MAX_FRAME: u32 = 16 << 20;
 
+/// The most a single NDJSON message (a `Request` or an `Event`) may be
+/// before [`Connection::recv`] gives up on it. Real messages are at most a
+/// few hundred bytes (an image path, a few flags, a device list); this
+/// leaves generous room while still bounding how much memory an
+/// unauthenticated loopback peer can make a `recv` call allocate.
+const MAX_MESSAGE_LEN: u64 = 1 << 20;
+
 fn ipc_err(msg: impl Into<String>) -> EtcherError {
     EtcherError::new(ErrorCode::ChildDied, msg)
 }
@@ -168,10 +175,21 @@ impl Connection {
     }
 
     /// The next message, or `None` when the other side has closed.
+    ///
+    /// Reads at most [`MAX_MESSAGE_LEN`] bytes looking for the terminating
+    /// newline, via `Read::take`, instead of `BufRead::read_line`'s own
+    /// unbounded growth: a peer that connects (pre-authentication, this
+    /// runs before the token is even checked) and streams data with no
+    /// newline could otherwise make this allocate without bound for as
+    /// long as the caller's own read timeout allows, exhausting memory
+    /// before ever presenting a token.
     pub fn recv<T: DeserializeOwned>(&mut self) -> Result<Option<T>> {
         let mut line = String::new();
-        match self.reader.read_line(&mut line) {
+        match (&mut self.reader).take(MAX_MESSAGE_LEN).read_line(&mut line) {
             Ok(0) => Ok(None),
+            Ok(_) if !line.ends_with('\n') => Err(ipc_err(
+                "message from the other side was too large or the connection closed mid-message",
+            )),
             Ok(_) => serde_json::from_str(&line)
                 .map(Some)
                 .map_err(|e| ipc_err(format!("bad message from the other side: {e}"))),
@@ -481,6 +499,32 @@ fn write_private_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A peer that never presents a token but keeps streaming data with no
+    /// newline must not make `recv` grow its buffer without bound: before
+    /// the fix, `BufRead::read_line` kept allocating for as long as the
+    /// caller's read timeout allowed, which for `authenticate` is 5
+    /// seconds of attacker-controlled data.
+    #[test]
+    fn recv_refuses_an_oversized_message_instead_of_growing_without_bound() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sender = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            // More than MAX_MESSAGE_LEN, no newline anywhere in it.
+            let chunk = vec![b'a'; 1 << 16];
+            for _ in 0..(MAX_MESSAGE_LEN as usize / chunk.len() + 2) {
+                if stream.write_all(&chunk).is_err() {
+                    break; // The reader gave up and closed its end; fine.
+                }
+            }
+        });
+        let (stream, _) = listener.accept().unwrap();
+        let mut conn = Connection::new(stream).unwrap();
+        let err = conn.recv::<Request>().unwrap_err();
+        assert!(err.message.contains("too large"));
+        sender.join().unwrap();
+    }
 
     #[test]
     fn helper_with_token_is_accepted() {
