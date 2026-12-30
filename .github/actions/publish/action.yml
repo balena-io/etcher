@@ -5,13 +5,13 @@ name: package and publish GitHub (draft) release
 # Rewritten (2026-12-11) for the Rust rewrite: a single `etcher` binary
 # (apps/etcher-cli, built with --features gui so the CLI, terminal UI, and
 # native GUI are all in it) replaces the old Electron/electron-forge
-# pipeline. No `custom-*` source artifact download: `.github/actions/test`
-# was deleted (Flowzone's own native Rust project-type detection — a root
-# Cargo.toml — already runs `cargo fmt`/`clippy`/test, so there's nothing
-# for a custom test action to hand off here), and `custom_publish` in
-# product-os/flowzone's flowzone.yml already checks out the versioned
-# commit before invoking this action, so the usual repo checkout is
-# already done by the time these steps run.
+# pipeline. No `custom-*` source artifact download here: this action only
+# packages and publishes a release; `.github/actions/test` (restored
+# 2026-12-14, see its own header comment) handles native per-OS
+# fmt/clippy/test instead. `custom_publish` in product-os/flowzone's
+# flowzone.yml already checks out the versioned commit before invoking
+# this action, so the usual repo checkout is already done by the time
+# these steps run.
 inputs:
   json:
     description: 'JSON stringified object containing all the inputs from the calling workflow'
