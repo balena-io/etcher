@@ -503,9 +503,12 @@ fn helper_talks_the_ipc_protocol_and_refuses_bad_requests() {
 }
 
 #[test]
-fn bare_etcher_without_a_terminal_is_a_usage_error() {
-    // Scripts and agents must never land in the terminal UI.
-    let output = etcher(&[]);
+fn bare_etcher_with_json_and_no_terminal_is_a_usage_error() {
+    // `--json` callers (scripts, agents) must never land in a UI — the
+    // terminal UI needs a TTY, and bare `etcher` falls back to the native
+    // GUI without one (a double-click with no args), but neither applies
+    // once `--json` says this is a script, not a person.
+    let output = etcher(&["--json"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("a command is required"));
 }

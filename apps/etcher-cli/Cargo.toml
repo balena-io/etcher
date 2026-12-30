@@ -18,15 +18,14 @@ name = "etcher"
 path = "src/main.rs"
 
 [features]
-default = ["tui", "usbboot"]
+default = ["tui", "gui", "usbboot"]
 # The interactive terminal UI (bare `etcher`).
 tui = ["dep:ratatui", "dep:windows-sys"]
 # Raspberry Pi usbboot: detecting a Compute Module in USB boot-loader mode
-# and bringing it up as an ordinary drive. On by default, unlike `tui`/`gui`
-# (which are opt-in extras) — this is core CLI-parity functionality, same
-# reasoning as why it's not behind the same kind of flag as the terminal UI
-# or the GUI. `--no-default-features` still drops it for a build that wants
-# to stay free of the `nusb`/USB dependency entirely.
+# and bringing it up as an ordinary drive. On by default, same as `tui`/
+# `gui` — this is core CLI-parity functionality, same reasoning as why it's
+# not behind an opt-in flag. `--no-default-features` still drops it for a
+# build that wants to stay free of the `nusb`/USB dependency entirely.
 usbboot = ["dep:etcher-usbboot"]
 # `etcher gui`: a native egui window replicating Etcher's look — no Etcher
 # code, but (the user's call, 2026-12-08) real Etcher/FontAwesome icon and
