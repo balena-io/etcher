@@ -13,6 +13,7 @@ mod helper;
 mod human;
 #[cfg(feature = "gui")]
 mod i18n;
+mod sanitize;
 mod settings;
 mod telemetry;
 #[cfg(feature = "tui")]

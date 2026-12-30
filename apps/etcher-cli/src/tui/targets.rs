@@ -274,7 +274,7 @@ impl Targets {
             matches!(selected, Some(Target::Drives(devices)) if devices.contains(&d.drive.device));
         let mut first = vec![
             Span::raw(if chosen { " [x] " } else { " [ ] " }),
-            Span::raw(d.drive.description.clone()).bold(),
+            Span::raw(crate::sanitize::sanitize(&d.drive.description).into_owned()).bold(),
             Span::raw(format!("  {}", fmt::bytes(d.drive.size))),
         ];
         if !d.selectable {

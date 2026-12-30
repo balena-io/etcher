@@ -6,14 +6,19 @@ use etcher_flash::FlashOutcome;
 use etcher_image::{BalenaImage, PartitionType, Provisioning, SourceMetadata};
 use indicatif::{ProgressBar, ProgressStyle};
 
+use crate::sanitize::sanitize;
+
 /// The balenaOS details of an image (`etcher image inspect`).
 pub fn print_balena(b: &BalenaImage) {
     println!(
         "balenaOS:    {}{}{}",
-        b.device_type.as_deref().unwrap_or("unknown device type"),
+        b.device_type
+            .as_deref()
+            .map(sanitize)
+            .unwrap_or("unknown device type".into()),
         b.os_version
             .as_deref()
-            .map(|v| format!(", {v}"))
+            .map(|v| format!(", {}", sanitize(v)))
             .unwrap_or_default(),
         if b.is_flasher { " (flasher)" } else { "" }
     );
@@ -21,7 +26,7 @@ pub fn print_balena(b: &BalenaImage) {
         None => println!("config.json: none"),
         Some(c) => {
             let fleet = match (c.fleet_name.as_deref(), c.fleet_id) {
-                (Some(name), _) => format!("fleet {name}"),
+                (Some(name), _) => format!("fleet {}", sanitize(name)),
                 (None, Some(id)) => format!("fleet {id}"),
                 (None, None) => "no fleet".into(),
             };
@@ -36,7 +41,7 @@ pub fn print_balena(b: &BalenaImage) {
 }
 
 pub fn print_metadata(meta: &SourceMetadata) {
-    println!("Name:        {}", meta.name);
+    println!("Name:        {}", sanitize(&meta.name));
     match meta.size {
         Some(size) => println!(
             "Size:        {}{}",
@@ -69,7 +74,7 @@ pub fn print_metadata(meta: &SourceMetadata) {
                 PartitionType::Mbr(t) => format!("0x{t:02x}"),
                 PartitionType::Gpt(guid) => guid.clone(),
             };
-            let name = p.name.as_deref().unwrap_or("");
+            let name = p.name.as_deref().map(sanitize).unwrap_or_default();
             println!(
                 "  {:>2}  offset {:>12}  size {:>10}  {kind} {name}",
                 p.index,
@@ -81,7 +86,7 @@ pub fn print_metadata(meta: &SourceMetadata) {
     if let Some(m) = &meta.manifest
         && let Some(v) = &m.version
     {
-        println!("Version:     {v}");
+        println!("Version:     {}", sanitize(v));
     }
     if let Some(mapped) = meta.blockmapped_size {
         println!("Mapped:      {} (bmap)", indicatif::HumanBytes(mapped));
@@ -98,7 +103,7 @@ pub fn print_drives(drives: &[AssessedDrive], hidden: usize) {
             "{:<14} {:>10}  {:<32} {}",
             d.drive.device,
             indicatif::HumanBytes(d.drive.size).to_string(),
-            d.drive.description,
+            sanitize(&d.drive.description),
             statuses.join(", ")
         );
     }

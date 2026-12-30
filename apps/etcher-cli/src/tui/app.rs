@@ -643,9 +643,9 @@ impl App {
             format!(
                 "Everything on {} ({}, {}) will be lost, and {} written to it.",
                 only.drive.device,
-                only.drive.description,
+                crate::sanitize::sanitize(&only.drive.description),
                 fmt::bytes(only.drive.size),
-                selected.metadata.name
+                crate::sanitize::sanitize(&selected.metadata.name)
             )
         } else {
             format!(
@@ -656,7 +656,7 @@ impl App {
                     .map(|d| d.drive.device.as_str())
                     .collect::<Vec<_>>()
                     .join(", "),
-                selected.metadata.name
+                crate::sanitize::sanitize(&selected.metadata.name)
             )
         };
         let mut lines = vec![Line::from(summary), Line::default()];
@@ -853,13 +853,17 @@ impl App {
             Step::Image => match (&self.reading, &self.downloading, &self.image) {
                 (Some(_), _, _) => "Reading…".into(),
                 (None, Some(_), _) => "Downloading…".into(),
-                (None, None, Some(s)) => s.metadata.name.clone(),
+                (None, None, Some(s)) => crate::sanitize::sanitize(&s.metadata.name).into_owned(),
                 (None, None, None) => "Not selected".into(),
             },
             Step::Target => match &self.target {
                 Some(Target::Drives(devices)) => match devices.as_slice() {
                     [device] => match self.targets.drive(device) {
-                        Some(d) => format!("{} ({})", d.drive.description, d.drive.device),
+                        Some(d) => format!(
+                            "{} ({})",
+                            crate::sanitize::sanitize(&d.drive.description),
+                            d.drive.device
+                        ),
                         None => device.clone(),
                     },
                     devices => format!("{} drives selected", devices.len()),
@@ -998,7 +1002,7 @@ impl App {
                     Some(d) => format!(
                         "{} ({}, {})",
                         d.drive.device,
-                        d.drive.description,
+                        crate::sanitize::sanitize(&d.drive.description),
                         fmt::bytes(d.drive.size)
                     ),
                     None => device.clone(),
@@ -1008,7 +1012,10 @@ impl App {
         };
         let summary = (!drives.is_empty()).then(|| drives.join("; "));
         if let Some(s) = &self.image {
-            doc.detail("Image", s.metadata.name.clone());
+            doc.detail(
+                "Image",
+                crate::sanitize::sanitize(&s.metadata.name).into_owned(),
+            );
         }
         if let Some(s) = &summary {
             doc.detail(
