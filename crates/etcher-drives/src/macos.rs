@@ -292,6 +292,12 @@ pub(crate) fn list() -> Result<Vec<Drive>> {
             is_read_only: !m.bool("Writable"),
             is_removable: removable,
             is_virtual,
+            // Not populated on macOS: would need IOKit location-id
+            // plumbing (`kUSBDevicePropertyLocationID` and friends),
+            // which can't be verified without real hardware on this
+            // platform, unlike the Linux sysfs walk below. Falls back to
+            // the timing heuristic in `apps/etcher-cli/src/usbboot.rs`.
+            usb_port: None,
         });
     }
     Ok(drives)

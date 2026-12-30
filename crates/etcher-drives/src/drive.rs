@@ -32,4 +32,16 @@ pub struct Drive {
     pub is_usb: bool,
     pub is_card: bool,
     pub is_virtual: bool,
+    /// The physical USB port this drive is attached through, in the same
+    /// `"{bus_id}:{port_chain:?}"` format as `etcher_usbboot::scan`'s
+    /// `CmDevice::port_key` (the two crates don't depend on each other, so
+    /// there's no single shared function — kept in sync by a cross-checked
+    /// test vector on each side instead). Lets `apps/etcher-cli/src/
+    /// usbboot.rs`'s `boot_and_resolve` correlate the drive a just-booted
+    /// Compute Module becomes against the exact port it was booted from,
+    /// rather than only "exactly one new drive appeared" timing. `None`
+    /// when the drive isn't USB-attached, or on a platform/drive where this
+    /// isn't (yet) populated — see each platform module's own listing code
+    /// for which ones actually fill it in.
+    pub usb_port: Option<String>,
 }

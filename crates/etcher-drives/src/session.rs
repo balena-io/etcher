@@ -116,6 +116,7 @@ mod tests {
             is_usb: !system,
             is_card: false,
             is_virtual: false,
+            usb_port: None,
         }
     }
 

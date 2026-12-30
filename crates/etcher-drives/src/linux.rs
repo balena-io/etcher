@@ -222,6 +222,7 @@ fn to_drive(dev: &Value) -> Option<Drive> {
         is_card,
         is_virtual,
         mountpoints,
+        usb_port: usb_port_for_block_device(&name),
         device: name,
     })
 }
@@ -259,9 +260,76 @@ fn bool_field(v: &Value, key: &str) -> bool {
     }
 }
 
+/// Formats the same `"{bus_id}:{port_chain:?}"` key
+/// `etcher_usbboot::scan`'s (private) `port_key_from` would compute for
+/// a device at this USB port, given the sysfs `busnum`/`devpath`
+/// attribute contents nusb itself reads (see nusb's own
+/// `probe_device`). The two crates don't depend on each other, so this
+/// is a deliberate duplication, pinned in sync by this module's own
+/// test against a literal fixture copied from
+/// `etcher_usbboot::scan::tests::location_path_matches_nusbs_port_key`'s
+/// Windows-side check of the same format.
+fn usb_port_key(busnum: &str, devpath: &str) -> Option<String> {
+    let busnum: u8 = busnum.trim().parse().ok()?;
+    let devpath = devpath.trim();
+    let port_chain: Vec<u8> = if devpath.is_empty() || devpath == "0" {
+        // A root hub itself (not a real "port" a device plugs into) has
+        // no devpath, and reports "0" when it does appear — same check
+        // nusb's own probe_device makes.
+        Vec::new()
+    } else {
+        devpath
+            .split('.')
+            .map(|v| v.parse().ok())
+            .collect::<Option<Vec<u8>>>()?
+    };
+    Some(format!("{busnum:03}:{port_chain:?}"))
+}
+
+/// Walks up from a block device's sysfs class entry
+/// (`/sys/class/block/<name>`) looking for the ancestor directory that is
+/// the USB device node itself — the one with both `busnum` and `devpath`
+/// attributes, a few levels above the `block/<name>` entry through the
+/// SCSI host/target/block chain a USB mass-storage device sits behind.
+/// `None` for anything not behind a USB port (most of this function's
+/// callers: an internal SATA/NVMe disk has no such ancestor at all), or
+/// if sysfs can't be read for any reason — best-effort, matching
+/// `usb_port`'s own doc.
+#[cfg(target_os = "linux")]
+fn usb_port_for_block_device(device: &str) -> Option<String> {
+    let basename = device.rsplit('/').next()?;
+    let real = std::fs::canonicalize(format!("/sys/class/block/{basename}")).ok()?;
+    let mut dir: &std::path::Path = &real;
+    loop {
+        let busnum = std::fs::read_to_string(dir.join("busnum")).ok();
+        let devpath = std::fs::read_to_string(dir.join("devpath")).ok();
+        if let (Some(busnum), Some(devpath)) = (busnum, devpath) {
+            return usb_port_key(&busnum, &devpath);
+        }
+        dir = dir.parent()?;
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn usb_port_for_block_device(_device: &str) -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usb_port_key_matches_the_format_nusb_and_scan_rs_use() {
+        // Same literal expectation as
+        // etcher_usbboot::scan::tests::location_path_matches_nusbs_port_key's
+        // `"PCIROOT(0)#PCI(1400)#USBROOT(0):[10]"` check: `"{bus_id}:{port_chain:?}"`.
+        assert_eq!(usb_port_key("1", "2.1"), Some("001:[2, 1]".to_string()));
+        assert_eq!(usb_port_key("1", "0"), Some("001:[]".to_string()));
+        assert_eq!(usb_port_key("1", ""), Some("001:[]".to_string()));
+        assert_eq!(usb_port_key("not-a-number", "2.1"), None);
+        assert_eq!(usb_port_key("1", "2.x"), None);
+    }
 
     #[test]
     fn parses_typed_lsblk() {

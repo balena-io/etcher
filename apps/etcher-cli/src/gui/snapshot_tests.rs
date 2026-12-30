@@ -169,6 +169,7 @@ fn fixture_drive(device: &str, description: &str, size: u64, is_system: bool) ->
         is_usb: !is_system,
         is_card: false,
         is_virtual: false,
+        usb_port: None,
     }
 }
 

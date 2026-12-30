@@ -330,6 +330,15 @@ pub(crate) fn list() -> Result<Vec<Drive>> {
             is_card,
             is_virtual: bus == BusTypeVirtual || bus == BusTypeFileBackedVirtual,
             device,
+            // Not populated on Windows yet: would need its own
+            // `DEVPKEY_Device_LocationPaths` lookup for the disk's PnP
+            // device (`crates/etcher-usbboot/src/scan.rs`'s
+            // `parse_location_path` already does this for the Compute
+            // Module's own boot-ROM device, but finding *this* drive's
+            // matching PnP device node needs separate plumbing not yet
+            // written). Falls back to the timing heuristic in
+            // `apps/etcher-cli/src/usbboot.rs`.
+            usb_port: None,
         });
     }
     Ok(drives)

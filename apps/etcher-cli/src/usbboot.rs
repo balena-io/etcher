@@ -7,19 +7,26 @@
 //! reports back the real drive path it becomes, for the caller to treat
 //! exactly like any other `--to` device from there on.
 //!
-//! **Drive correlation is a timing heuristic, not USB-port matching.**
-//! The original plan was to correlate the booted device's physical USB
-//! port against each platform's own port info for a newly-appeared
-//! drive (IOKit location id, sysfs path, Windows location paths) — exact,
-//! but needing new per-platform plumbing in `etcher-drives` that can't be
-//! verified without real hardware on every platform in this sandbox, for
-//! code whose whole job is picking the right drive to overwrite. Instead:
-//! snapshot `etcher_drives::list()` before booting, then after boot
-//! finishes, require *exactly one* new drive to appear within a timeout.
-//! Zero or more than one is refused rather than guessed. This is weaker
-//! than port matching if another USB storage device is plugged in at the
-//! same moment; tighten it to real port matching if that is a real
-//! problem in practice.
+//! **Drive correlation is real USB-port matching on Linux, a timing
+//! heuristic everywhere else.** [`boot_and_resolve`] snapshots
+//! `etcher_drives::list()` before booting, then after boot finishes,
+//! looks among the newly-appeared drives for one whose
+//! `etcher_drives::Drive::usb_port` exactly matches the `port_key` the
+//! Compute Module was booted from — exact regardless of how many other
+//! USB devices enumerate at the same moment. `usb_port` is only
+//! populated on Linux today (a sysfs `busnum`/`devpath` walk,
+//! `crates/etcher-drives/src/linux.rs`); on macOS and Windows, and for
+//! any Linux drive it can't be read for, it's `None`. When none of the
+//! newly-appeared drives carry a port at all, this falls back to the
+//! older heuristic — require *exactly one* new drive to appear within a
+//! timeout, zero or more than one refused rather than guessed — logging
+//! a warning each time that fallback is used, since it's weaker than
+//! port matching if another USB storage device is plugged in at the
+//! same moment. Fill in `usb_port` on macOS (IOKit location ids) and
+//! Windows (`DEVPKEY_Device_LocationPaths` for the disk's own PnP
+//! device, not just the boot-ROM device `crates/etcher-usbboot/src/
+//! scan.rs` already reads it for) to close that gap on those platforms
+//! too.
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -285,18 +292,45 @@ pub fn boot_and_resolve(
     let deadline = Instant::now() + DRIVE_APPEAR_TIMEOUT;
     loop {
         cancel.check()?;
-        let new_drives: Vec<String> = etcher_drives::list()?
+        let new_drives: Vec<etcher_drives::Drive> = etcher_drives::list()?
             .into_iter()
-            .map(|d| d.device)
-            .filter(|device| !before.contains(device))
+            .filter(|d| !before.contains(&d.device))
             .collect();
-        match new_drives.as_slice() {
+        // Prefer an exact match on the physical USB port the Compute
+        // Module was booted from, when the platform filled it in (see
+        // `etcher_drives::Drive::usb_port`'s doc for which do). This is
+        // exact regardless of how many other new drives appeared at the
+        // same moment. Only when none of the new drives carry a port at
+        // all do we fall back to the older "exactly one new drive turned
+        // up in time" heuristic, which an unrelated device plugged in at
+        // the same moment can fool.
+        if let Some(matched) = new_drives
+            .iter()
+            .find(|d| d.usb_port.as_deref() == Some(port_key))
+        {
+            stage.state = StageState::Done;
+            let device = matched.device.clone();
+            if let Some(events) = events {
+                events.emit(Event::StageChanged(stage));
+            }
+            return Ok(PathBuf::from(device));
+        }
+        let new_devices: Vec<&str> = new_drives.iter().map(|d| d.device.as_str()).collect();
+        match new_devices.as_slice() {
             [one] => {
+                tracing::warn!(
+                    port_key,
+                    drive = one,
+                    "usbboot: no drive reported a matching usb_port \
+                     (not filled in on this platform/drive); falling back \
+                     to \"exactly one new drive appeared\""
+                );
                 stage.state = StageState::Done;
+                let device = (*one).to_string();
                 if let Some(events) = events {
                     events.emit(Event::StageChanged(stage));
                 }
-                return Ok(PathBuf::from(one));
+                return Ok(PathBuf::from(device));
             }
             [] if Instant::now() < deadline => sleep(DRIVE_APPEAR_POLL_INTERVAL),
             [] => {
@@ -311,7 +345,7 @@ pub fn boot_and_resolve(
                 return Err(EtcherError::new(
                     ErrorCode::Precondition,
                     format!(
-                        "usbboot finished but {} new drives appeared at once ({}); refusing to guess which is the Compute Module",
+                        "usbboot finished but {} new drives appeared at once ({}), none at the booted port; refusing to guess which is the Compute Module",
                         many.len(),
                         many.join(", ")
                     ),

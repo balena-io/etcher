@@ -252,6 +252,7 @@ mod tests {
             is_usb: true,
             is_card: false,
             is_virtual: false,
+            usb_port: None,
         }
     }
 

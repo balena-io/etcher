@@ -195,6 +195,7 @@ mod tests {
             is_usb: true,
             is_card: false,
             is_virtual: false,
+            usb_port: None,
         };
         let mut dev = BlockDevice::new(&drive, file);
         dev.write_at(0, &[1u8; 1000]).unwrap();
