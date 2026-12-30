@@ -154,10 +154,13 @@ fn contains_path(drive: &Drive, path: &Path) -> bool {
         })
         .unwrap_or_else(|_| path.to_path_buf());
     let path = strip_verbatim(&path);
-    drive
-        .mountpoints
-        .iter()
-        .any(|m| normalize_case(&path).starts_with(normalize_case(Path::new(&m.path))))
+    drive.mountpoints.iter().any(|m| {
+        // A mountpoint from `canonicalize`'s own output (as in the tests
+        // below) carries the same verbatim prefix the checked path just had
+        // stripped; strip it here too so both sides compare the same way.
+        let mountpoint = strip_verbatim(Path::new(&m.path));
+        normalize_case(&path).starts_with(normalize_case(&mountpoint))
+    })
 }
 
 /// NTFS is case-insensitive, but [`Path::starts_with`] isn't: a mountpoint
