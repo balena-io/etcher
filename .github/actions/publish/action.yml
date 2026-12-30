@@ -47,12 +47,6 @@ runs:
           echo "generic_arch=${GENERIC_ARCH}"
         } >> "${GITHUB_OUTPUT}"
 
-    # Moved up from right before "Assemble Etcher.app" (its natural
-    # position): this step doesn't touch anything the builds below produce,
-    # and putting it after two full `cargo build --release` passes (both
-    # macOS architectures) meant every CI iteration on signing itself had to
-    # wait out a long, unrelated build first. Matches master's own ordering,
-    # which also imports the cert before building anything.
     # Moved before "Import Apple code signing certificate" (findings #5
     # and #13 of the 2026-12 security audit): this step has no dependency
     # on the signing identity, and running it first means the unpinned-
@@ -80,6 +74,12 @@ runs:
         pipx install dmgbuild==2.0.0
         echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
 
+    # Moved up from right before "Assemble Etcher.app" (its natural
+    # position): this step doesn't touch anything the builds below produce,
+    # and putting it after two full `cargo build --release` passes (both
+    # macOS architectures) meant every CI iteration on signing itself had to
+    # wait out a long, unrelated build first. Matches master's own ordering,
+    # which also imports the cert before building anything.
     - name: Import Apple code signing certificate
       if: runner.os == 'macOS'
       shell: bash

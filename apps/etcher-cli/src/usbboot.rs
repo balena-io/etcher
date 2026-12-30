@@ -218,6 +218,53 @@ fn wait_for_driver(port_key: &str, cancel: &CancelToken) -> Result<etcher_usbboo
     }
 }
 
+/// What to do about the drives that appeared since `boot_and_resolve`'s
+/// own snapshot, decided by [`select_booted_drive`] — a pure function so
+/// this decision is unit-testable without real hardware or polling.
+#[derive(Debug)]
+enum DriveSelection {
+    /// One of the new drives' `usb_port` exactly matches the port the
+    /// Compute Module was booted from. Correct regardless of how many
+    /// other drives — at other, known ports — appeared at the same
+    /// moment.
+    MatchedPort(String),
+    /// No new drive carried a matching port, but exactly one carried no
+    /// port at all (`usb_port: None` — not filled in on this platform or
+    /// for this drive); accepted as a fallback, with a caller-emitted
+    /// warning, same as this code's behavior before `usb_port` existed.
+    FallbackSingleUnknown(String),
+    /// Nothing decisive yet: keep waiting until the deadline, then treat
+    /// it as "no new drive appeared" even if some did — none of them is
+    /// a candidate to flash. Covers both zero new drives, and new drives
+    /// that are all at a different, known port (a wrong-port drive is
+    /// never a candidate, no matter how long we wait).
+    Undecided,
+    /// More than one drive with no reported port appeared at once, so
+    /// there is no way to tell which, if any, is the Compute Module.
+    Ambiguous(Vec<String>),
+}
+
+/// See [`DriveSelection`]'s own doc for what each outcome means and why.
+/// A known-wrong-port drive (`usb_port: Some(p)` where `p != port_key`)
+/// is filtered out entirely before the "exactly one" fallback check, so
+/// it can never be mistaken for the booted device, nor count toward
+/// "too many to guess" — it's simply not a candidate.
+fn select_booted_drive(new_drives: &[etcher_drives::Drive], port_key: &str) -> DriveSelection {
+    if let Some(matched) = new_drives
+        .iter()
+        .find(|d| d.usb_port.as_deref() == Some(port_key))
+    {
+        return DriveSelection::MatchedPort(matched.device.clone());
+    }
+    let unknown_port: Vec<&etcher_drives::Drive> =
+        new_drives.iter().filter(|d| d.usb_port.is_none()).collect();
+    match unknown_port.as_slice() {
+        [one] => DriveSelection::FallbackSingleUnknown(one.device.clone()),
+        [] => DriveSelection::Undecided,
+        many => DriveSelection::Ambiguous(many.iter().map(|d| d.device.clone()).collect()),
+    }
+}
+
 /// Boots the Compute Module at `port_key` into mass-storage mode and
 /// returns the real drive path it becomes. `events`, if given, gets a
 /// "Booting" [`Stage`] (its `bytes_done`/`bytes_total` double as the
@@ -296,52 +343,40 @@ pub fn boot_and_resolve(
             .into_iter()
             .filter(|d| !before.contains(&d.device))
             .collect();
-        // Prefer an exact match on the physical USB port the Compute
-        // Module was booted from, when the platform filled it in (see
-        // `etcher_drives::Drive::usb_port`'s doc for which do). This is
-        // exact regardless of how many other new drives appeared at the
-        // same moment. Only when none of the new drives carry a port at
-        // all do we fall back to the older "exactly one new drive turned
-        // up in time" heuristic, which an unrelated device plugged in at
-        // the same moment can fool.
-        if let Some(matched) = new_drives
-            .iter()
-            .find(|d| d.usb_port.as_deref() == Some(port_key))
-        {
-            stage.state = StageState::Done;
-            let device = matched.device.clone();
-            if let Some(events) = events {
-                events.emit(Event::StageChanged(stage));
-            }
-            return Ok(PathBuf::from(device));
-        }
-        let new_devices: Vec<&str> = new_drives.iter().map(|d| d.device.as_str()).collect();
-        match new_devices.as_slice() {
-            [one] => {
-                tracing::warn!(
-                    port_key,
-                    drive = one,
-                    "usbboot: no drive reported a matching usb_port \
-                     (not filled in on this platform/drive); falling back \
-                     to \"exactly one new drive appeared\""
-                );
+        match select_booted_drive(&new_drives, port_key) {
+            DriveSelection::MatchedPort(device) => {
                 stage.state = StageState::Done;
-                let device = (*one).to_string();
                 if let Some(events) = events {
                     events.emit(Event::StageChanged(stage));
                 }
                 return Ok(PathBuf::from(device));
             }
-            [] if Instant::now() < deadline => sleep(DRIVE_APPEAR_POLL_INTERVAL),
-            [] => {
+            DriveSelection::FallbackSingleUnknown(device) => {
+                tracing::warn!(
+                    port_key,
+                    drive = %device,
+                    "usbboot: no drive reported a matching usb_port \
+                     (not filled in on this platform/drive); falling back \
+                     to \"exactly one new drive appeared\""
+                );
+                stage.state = StageState::Done;
+                if let Some(events) = events {
+                    events.emit(Event::StageChanged(stage));
+                }
+                return Ok(PathBuf::from(device));
+            }
+            DriveSelection::Undecided if Instant::now() < deadline => {
+                sleep(DRIVE_APPEAR_POLL_INTERVAL)
+            }
+            DriveSelection::Undecided => {
                 return Err(EtcherError::new(
                     ErrorCode::Unplugged,
-                    "usbboot finished but no new drive appeared \
+                    "usbboot finished but no new drive appeared at the booted port \
                      (on macOS, check for an \"Allow accessory to connect\" prompt — \
                      it blocks the drive from appearing until approved)",
                 ));
             }
-            many => {
+            DriveSelection::Ambiguous(many) => {
                 return Err(EtcherError::new(
                     ErrorCode::Precondition,
                     format!(
@@ -351,6 +386,93 @@ pub fn boot_and_resolve(
                     ),
                 ));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod select_booted_drive_tests {
+    use super::*;
+
+    fn drive(device: &str, usb_port: Option<&str>) -> etcher_drives::Drive {
+        etcher_drives::Drive {
+            device: device.to_string(),
+            raw: device.to_string(),
+            description: "Test".into(),
+            size: 0,
+            block_size: 512,
+            bus_type: Some("USB".into()),
+            mountpoints: Vec::new(),
+            is_system: false,
+            is_read_only: false,
+            is_removable: true,
+            is_usb: true,
+            is_card: false,
+            is_virtual: false,
+            usb_port: usb_port.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn an_exact_port_match_wins_even_among_several_new_drives() {
+        let drives = [
+            drive("/dev/sda", Some("001:[1]")),
+            drive("/dev/sdb", Some("001:[2]")),
+        ];
+        match select_booted_drive(&drives, "001:[2]") {
+            DriveSelection::MatchedPort(d) => assert_eq!(d, "/dev/sdb"),
+            other => panic!("expected an exact match, got {other:?}"),
+        }
+    }
+
+    /// The bug the advisor caught: a single new drive at a *different*,
+    /// known port must never be flashed just because it's the only new
+    /// drive — that's the exact attack finding #14 described.
+    #[test]
+    fn a_single_new_drive_at_a_different_known_port_is_never_picked() {
+        let drives = [drive("/dev/sdb", Some("001:[9]"))];
+        assert!(matches!(
+            select_booted_drive(&drives, "001:[2]"),
+            DriveSelection::Undecided
+        ));
+    }
+
+    #[test]
+    fn a_single_new_drive_with_no_reported_port_is_the_fallback() {
+        let drives = [drive("/dev/sdb", None)];
+        match select_booted_drive(&drives, "001:[2]") {
+            DriveSelection::FallbackSingleUnknown(d) => assert_eq!(d, "/dev/sdb"),
+            other => panic!("expected the single-unknown fallback, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn no_new_drives_is_undecided() {
+        assert!(matches!(
+            select_booted_drive(&[], "001:[2]"),
+            DriveSelection::Undecided
+        ));
+    }
+
+    #[test]
+    fn several_unknown_port_drives_are_ambiguous() {
+        let drives = [drive("/dev/sdb", None), drive("/dev/sdc", None)];
+        match select_booted_drive(&drives, "001:[2]") {
+            DriveSelection::Ambiguous(many) => {
+                assert_eq!(many, vec!["/dev/sdb".to_string(), "/dev/sdc".to_string()])
+            }
+            other => panic!("expected ambiguous, got {other:?}"),
+        }
+    }
+
+    /// A wrong-port drive mixed in with an unknown-port one must not
+    /// count toward "too many to guess" — it was already ruled out.
+    #[test]
+    fn a_wrong_port_drive_does_not_make_an_unknown_port_one_ambiguous() {
+        let drives = [drive("/dev/sdb", Some("001:[9]")), drive("/dev/sdc", None)];
+        match select_booted_drive(&drives, "001:[2]") {
+            DriveSelection::FallbackSingleUnknown(d) => assert_eq!(d, "/dev/sdc"),
+            other => panic!("expected the single-unknown fallback, got {other:?}"),
         }
     }
 }

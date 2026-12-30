@@ -23,7 +23,7 @@ use serde_json::{Map, Value};
 
 use crate::Image;
 use crate::partition::Partition;
-use crate::peek::{copy_capped, read_full};
+use crate::peek::read_full;
 
 /// Boot partition labels: a normal image, and a flasher (installer) image.
 const BOOT_LABEL: &str = "resin-boot";
@@ -274,7 +274,19 @@ impl Image {
             if p.offset - position > MAX_SKIP_TO_PARTITION {
                 continue; // Implausibly far for a real boot partition.
             }
-            copy_capped(&mut stream, p.offset - position).map_err(read_err)?;
+            // A plain bounded `take`, not `copy_capped`: the gap is a
+            // known, exact byte count (already capped just above), not an
+            // unknown upper bound to probe for excess against — unlike
+            // zip_stream.rs's skip of an entry with no declared size,
+            // there is always more legitimate data right after this gap
+            // (the partition itself), so `copy_capped`'s "+1 byte, error
+            // if all of it was consumable" check would misfire on every
+            // ordinary image.
+            io::copy(
+                &mut (&mut stream).take(p.offset - position),
+                &mut io::sink(),
+            )
+            .map_err(read_err)?;
             let mut data = vec![0u8; p.size as usize];
             let n = read_full(&mut stream, &mut data).map_err(read_err)?;
             position = p.offset + n as u64;
