@@ -13,6 +13,12 @@ confirm-large-drive-cta = Are you sure the selected drive is not a storage drive
 confirm-clone-body = Clone { $source } ({ $size }) to { $dest }?
 confirm-clone-erases-body = This erases everything currently on { $dest }.
 
+## Confirm URL fetch modal (`render_confirm_url_fetch`), shown for a URL
+## handed in from outside Etcher (the CLI's --image, or an etcher:// deep
+## link) before it is fetched.
+confirm-url-fetch-body = Etcher was asked to open a link to this address, with an { $method } request: { $url } Continue?
+confirm-url-fetch-continue = Continue
+
 ## Update banner (`header`).
 update-updating = Updating… { $status }
 update-download-manually = Download manually

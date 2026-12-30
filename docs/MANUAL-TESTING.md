@@ -16,7 +16,8 @@ There are three front ends over the same library crates — the CLI, the termina
 - [ ] Flash a balenaOS image and confirm `image inspect`/the UI shows its device type and version, read from the boot partition
 - [ ] (CLI, terminal UI) Select/pass a path that doesn't exist or isn't readable; expect a clear error, not a panic
 - [ ] (CLI, terminal UI, GUI) Flash from an `http(s)://` URL; on all three front ends, confirm the write starts before the whole download has finished (pipelined), by watching the destination file/drive grow while the download is still in progress; confirm Cancel still works while the download itself is in progress, not just once a flash has started
-- [ ] Flash an `etcher://` deep link from the CLI (`etcher flash etcher://https://...`); note this only works passed as an actual argument today — there is no OS-level `etcher://` handler registered yet, so a browser or another app does not know to launch Etcher for one
+- [ ] Flash an `etcher://` deep link from the CLI (`etcher flash etcher://https://...`)
+- [ ] (GUI) Register the `etcher://` protocol (macOS `Info.plist` `CFBundleURLTypes`, the Windows installer's registry key, or Linux's `x-scheme-handler/etcher` `.desktop` entry — whichever the build targets) and open an `etcher://https://...` link from a browser or another app; confirm the GUI launches and shows the "Continue?" confirmation dialog with the exact method and URL before fetching anything, and that Cancel leaves it unfetched
 
 ## Drive selection
 

@@ -368,6 +368,18 @@ enum Modal {
     /// option: the two buttons both call `crate::telemetry::decide`, which
     /// is what actually closes this.
     TelemetryConsent,
+    /// A URL handed in from outside this process — the CLI's `--image`
+    /// argument, or (on every platform) an OS-delivered `etcher://` deep
+    /// link — resolved to a request, but not fetched yet: shown here with
+    /// its exact destination first, so a web page or another app can't
+    /// make Etcher silently issue an arbitrary GET/POST (SSRF against
+    /// whatever the request's host and, for a request descriptor, method/
+    /// headers/body actually are) just by getting the user to click a
+    /// link. The in-app "Use Image URL" dialog does *not* go through this:
+    /// the user already typed and confirmed that URL themselves there.
+    ConfirmUrlFetch {
+        request: etcher_image::UrlRequest,
+    },
 }
 
 /// A clone's destination, once picked: either another drive (erased, same
@@ -705,7 +717,16 @@ impl App {
     fn open_initial_image(&mut self, path: PathBuf) {
         match etcher_image::resolve_source(&path.to_string_lossy()) {
             Ok(etcher_image::SourceInput::Path(path)) => self.open_image(path),
-            Ok(etcher_image::SourceInput::Url(request)) => self.open_image_url(request),
+            // Never fetched straight away: this path is reached from the
+            // CLI's own `--image` argument and from every OS's `etcher://`
+            // deep-link delivery (macOS's Apple Event, Windows's registry
+            // URL-protocol handler, Linux's x-scheme-handler .desktop
+            // entry) alike, none of which the user confirmed *inside*
+            // Etcher first. Show the exact destination and let them
+            // confirm or cancel before anything is fetched.
+            Ok(etcher_image::SourceInput::Url(request)) => {
+                self.modal = Modal::ConfirmUrlFetch { request };
+            }
             Err(e) => self.image_error = Some(e.message),
         }
     }
@@ -1453,6 +1474,82 @@ impl App {
         }
     }
 
+    /// Confirms a URL handed in from outside this process before fetching
+    /// it at all — see [`Modal::ConfirmUrlFetch`]'s own doc for why. Shows
+    /// the method and the exact destination `request.display()` gives
+    /// (redacted of userinfo/query, same as everywhere else this is
+    /// shown), never header values or the body.
+    fn render_confirm_url_fetch(&mut self, ctx: &egui::Context) {
+        let Modal::ConfirmUrlFetch { request } = &self.modal else {
+            return;
+        };
+        let request = request.clone();
+        let body = self.t_args(
+            "confirm-url-fetch-body",
+            &[
+                (
+                    "method",
+                    format!("{:?}", request.method).to_uppercase().into(),
+                ),
+                ("url", request.display().into()),
+            ],
+        );
+        let warning_label = self.t("confirm-warning");
+        let cancel_label = self.t("common-cancel");
+        let continue_label = self.t("confirm-url-fetch-continue");
+        let mut confirm = false;
+        let mut cancel = false;
+        egui::Window::new("Confirm URL")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .frame(modal_frame())
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                apply_modal_visuals(ui);
+                ui.set_min_width(420.0);
+                ui.vertical_centered(|ui| {
+                    ui.add(
+                        egui::Image::new(egui::include_image!(
+                            "../../assets/gui/fontawesome/triangle-exclamation.svg"
+                        ))
+                        .tint(palette::WARNING)
+                        .fit_to_exact_size(egui::vec2(32.0, 32.0)),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(&warning_label)
+                            .size(24.0)
+                            .strong()
+                            .color(palette::WARNING),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(&body)
+                            .color(palette::TEXT_ON_LIGHT)
+                            .strong(),
+                    );
+                    ui.add_space(16.0);
+                    ui.horizontal(|ui| {
+                        if modal_button(ui, &cancel_label, false, true, 0.0).clicked() {
+                            cancel = true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if modal_button(ui, &continue_label, true, true, 0.0).clicked() {
+                                confirm = true;
+                            }
+                        });
+                    });
+                });
+            });
+        if confirm {
+            self.modal = Modal::None;
+            self.open_image_url(request);
+        } else if cancel {
+            self.modal = Modal::None;
+        }
+    }
+
     /// Dispatches to the in-process (macOS) or elevated-helper
     /// (Linux/Windows) clone path — same split as `begin_flash`.
     fn begin_clone(&mut self, source: AssessedDrive, destination: CloneDestinationKind) {
@@ -1622,6 +1719,7 @@ impl eframe::App for App {
         self.render_drive_picker(ui.ctx());
         self.render_confirm_flash(ui.ctx());
         self.render_confirm_clone(ui.ctx());
+        self.render_confirm_url_fetch(ui.ctx());
         self.render_settings(ui.ctx());
         self.render_alert(ui.ctx());
         self.render_telemetry_consent(ui.ctx());
@@ -5602,5 +5700,45 @@ mod i18n_wiring_tests {
         let one_tw = app.t_args("result-successful-target", &[("count", 1.into())]);
         assert_eq!(one, "Successful target");
         assert_eq!(one_tw, "燒錄成功");
+    }
+}
+
+/// Covers findings #2/#16/#19/#20 of the security audit: a URL handed in
+/// from outside Etcher (the CLI's `--image`, or any OS's `etcher://`
+/// deep-link delivery) must be confirmed by the user before it is
+/// fetched, never fetched straight away.
+#[cfg(test)]
+mod url_fetch_confirmation_tests {
+    use super::*;
+
+    #[test]
+    fn a_url_handed_in_from_outside_is_held_for_confirmation_not_fetched() {
+        let mut app = App::new_without_poller();
+        app.open_initial_image(PathBuf::from("https://example.com/image.img"));
+        assert!(
+            matches!(app.modal, Modal::ConfirmUrlFetch { .. }),
+            "expected a confirmation modal"
+        );
+        assert!(app.downloading.is_none(), "must not start fetching yet");
+        assert!(app.reading.is_none());
+    }
+
+    #[test]
+    fn an_etcher_deep_link_wrapping_a_url_is_also_held_for_confirmation() {
+        let mut app = App::new_without_poller();
+        app.open_initial_image(PathBuf::from("etcher://https://example.com/image.img"));
+        assert!(matches!(app.modal, Modal::ConfirmUrlFetch { .. }));
+        assert!(app.downloading.is_none());
+    }
+
+    #[test]
+    fn a_plain_local_path_is_opened_directly_with_no_confirmation() {
+        let mut app = App::new_without_poller();
+        app.open_initial_image(PathBuf::from("/tmp/does-not-matter.img"));
+        assert!(matches!(app.modal, Modal::None));
+        assert!(
+            app.reading.is_some(),
+            "a plain path should start opening right away"
+        );
     }
 }
