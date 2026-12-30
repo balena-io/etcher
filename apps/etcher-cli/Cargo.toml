@@ -35,7 +35,11 @@ usbboot = ["dep:etcher-usbboot", "dep:windows-sys"]
 # helper/elevation/IPC plumbing, including `windows-sys` for its own
 # UAC-elevated helper spawn on Windows (via the shared `elevate` module) —
 # needed even with `tui` off.
-gui = ["dep:eframe", "dep:egui", "dep:egui_extras", "dep:rfd", "dep:windows-sys"]
+# `dep:fluent-templates`/`dep:sys-locale`: GUI localization (apps/etcher-cli/
+# src/i18n.rs) — real Etcher's own i18n was GUI-only too (CLI/TUI stay
+# English, see i18n.rs's module doc), so these ride on `gui` rather than
+# being their own opt-in feature.
+gui = ["dep:eframe", "dep:egui", "dep:egui_extras", "dep:rfd", "dep:windows-sys", "dep:fluent-templates", "dep:sys-locale"]
 
 [dependencies]
 etcher-core.workspace = true
@@ -95,6 +99,8 @@ tempfile.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 ureq.workspace = true
+fluent-templates = { version = "0.15.1", optional = true }
+sys-locale = { version = "0.3.2", optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

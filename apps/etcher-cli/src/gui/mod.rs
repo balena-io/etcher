@@ -563,6 +563,12 @@ pub struct App {
     /// Separate from `phase`: an update apply is its own background
     /// operation, not a flash/clone.
     update_apply: UpdateApply,
+    /// Resolved once by `crate::i18n::detect_locale()` in `new()` — see
+    /// `crate::i18n`'s own module doc for why this lives per-`App` rather
+    /// than in a global: tests (this module's own snapshot fixtures, and
+    /// `i18n`'s locale-switch test) need to pin or vary it without racing
+    /// other tests that run in parallel.
+    lang: crate::i18n::LanguageIdentifier,
 }
 
 /// Where a "Restart to update" click is, mirroring `Phase`'s own shape but
@@ -606,7 +612,22 @@ impl App {
             settings_update_check: crate::update::is_check_enabled(),
             update_notice: None,
             update_apply: UpdateApply::Idle,
+            lang: crate::i18n::detect_locale(),
         }
+    }
+
+    /// Shorthand for `crate::i18n::t(&self.lang, key)`.
+    fn t(&self, key: &str) -> String {
+        crate::i18n::t(&self.lang, key)
+    }
+
+    /// Shorthand for `crate::i18n::t_args(&self.lang, key, args)`.
+    fn t_args(
+        &self,
+        key: &str,
+        args: &[(&str, fluent_templates::fluent_bundle::FluentValue<'static>)],
+    ) -> String {
+        crate::i18n::t_args(&self.lang, key, args)
     }
 
     fn new(initial_image: Option<PathBuf>, auto_boot_usbboot: bool) -> Self {
@@ -655,10 +676,18 @@ impl App {
     /// because by the kept frame, `drain()` had already overwritten the
     /// fixture's two drives with whatever (if anything) this sandbox's
     /// `etcher_drives::list()` actually finds.
+    /// Always `en`, regardless of this machine's own locale: every
+    /// snapshot/pixel/layout fixture that uses this constructor pins its
+    /// expected text, so a developer or CI box with a different `LANG`
+    /// must not change what gets rendered. `i18n::tests` (plus the
+    /// `locale_switch` test in this module) is what actually exercises
+    /// `zh-CN`/`zh-TW`.
     #[cfg(test)]
     fn new_without_poller() -> Self {
         let (tx, rx) = mpsc::channel();
-        Self::bare(tx, rx)
+        let mut app = Self::bare(tx, rx);
+        app.lang = crate::i18n::langid!("en");
+        app
     }
 
     /// Opens whatever was passed on the command line as `--image`, or
@@ -692,7 +721,10 @@ impl App {
 
     fn pick_image(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Disk images", etcher_image::SOURCE_EXTENSIONS)
+            .add_filter(
+                self.t("picker-disk-images-filter"),
+                etcher_image::SOURCE_EXTENSIONS,
+            )
             .pick_file()
         {
             self.open_image(path);
@@ -1053,7 +1085,7 @@ impl App {
         };
         let port_key = port_key.to_string();
         self.booting_usbboot
-            .push((id.clone(), "Booting…".to_string(), soc));
+            .push((id.clone(), self.t("phase-booting"), soc));
         let cancel = CancelToken::new();
         let tx = self.tx.clone();
         let result_id = id.clone();
@@ -1159,7 +1191,7 @@ impl App {
             return;
         };
         self.update_apply = UpdateApply::Applying {
-            status: "Checking…".to_string(),
+            status: self.t("phase-checking"),
         };
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -1192,15 +1224,17 @@ impl App {
         // takes precedence over "just" an unusually large one.
         let (subtitle, cta) = if allow_system {
             (
-                "You are about to erase your computer's drives",
-                "Are you sure you want to flash your system drive?",
+                self.t("confirm-system-drive-title"),
+                self.t("confirm-system-drive-cta"),
             )
         } else {
             (
-                "You are about to erase an unusually large drive",
-                "Are you sure the selected drive is not a storage drive?",
+                self.t("confirm-large-drive-title"),
+                self.t("confirm-large-drive-cta"),
             )
         };
+        let change_target = self.t("confirm-change-target");
+        let yes_sure = self.t("confirm-yes-sure");
         let rows: Vec<(String, u64, Option<String>)> = drives
             .iter()
             .map(|d| {
@@ -1234,7 +1268,7 @@ impl App {
                     );
                     ui.add_space(8.0);
                     ui.label(
-                        egui::RichText::new("WARNING!")
+                        egui::RichText::new(self.t("confirm-warning"))
                             .size(24.0)
                             .strong()
                             .color(palette::WARNING),
@@ -1292,11 +1326,11 @@ impl App {
                     // `right_to_left` layout nested inside pushes "Yes,
                     // I'm sure" flush to that row's own right edge.
                     ui.horizontal(|ui| {
-                        if modal_button(ui, "Change target", false, true, 0.0).clicked() {
+                        if modal_button(ui, &change_target, false, true, 0.0).clicked() {
                             cancel = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if modal_button(ui, "Yes, I'm sure", true, true, 0.0).clicked() {
+                            if modal_button(ui, &yes_sure, true, true, 0.0).clicked() {
                                 confirm = true;
                             }
                         });
@@ -1376,6 +1410,21 @@ impl App {
             }
             CloneDestinationKind::File(path) => path.display().to_string(),
         };
+        let erases_body = self.t_args(
+            "confirm-clone-erases-body",
+            &[("dest", dest_label.clone().into())],
+        );
+        let clone_body = self.t_args(
+            "confirm-clone-body",
+            &[
+                ("source", source.drive.description.clone().into()),
+                ("size", crate::fmt::bytes(source.drive.size).into()),
+                ("dest", dest_label.clone().into()),
+            ],
+        );
+        let cancel_label = self.t("common-cancel");
+        let yes_sure = self.t("confirm-yes-sure");
+        let warning_label = self.t("confirm-warning");
         let mut confirm = false;
         let mut cancel = false;
         egui::Window::new("Confirm clone")
@@ -1397,37 +1446,28 @@ impl App {
                     );
                     ui.add_space(8.0);
                     ui.label(
-                        egui::RichText::new("WARNING!")
+                        egui::RichText::new(&warning_label)
                             .size(24.0)
                             .strong()
                             .color(palette::WARNING),
                     );
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "This erases everything currently on {dest_label}."
-                        ))
-                        .color(palette::TEXT_ON_LIGHT),
-                    );
+                    ui.label(egui::RichText::new(&erases_body).color(palette::TEXT_ON_LIGHT));
                     ui.add_space(16.0);
                     ui.label(
-                        egui::RichText::new(format!(
-                            "Clone {} ({}) to {dest_label}?",
-                            source.drive.description,
-                            crate::fmt::bytes(source.drive.size)
-                        ))
-                        .strong()
-                        .color(palette::TEXT_ON_LIGHT),
+                        egui::RichText::new(&clone_body)
+                            .strong()
+                            .color(palette::TEXT_ON_LIGHT),
                     );
                     ui.add_space(16.0);
                     // Same right-aligned accept button as
                     // `render_confirm_flash`'s own confirm row — see its
                     // comment for why `right_to_left` works here.
                     ui.horizontal(|ui| {
-                        if modal_button(ui, "Cancel", false, true, 0.0).clicked() {
+                        if modal_button(ui, &cancel_label, false, true, 0.0).clicked() {
                             cancel = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if modal_button(ui, "Yes, I'm sure", true, true, 0.0).clicked() {
+                            if modal_button(ui, &yes_sure, true, true, 0.0).clicked() {
                                 confirm = true;
                             }
                         });
@@ -1696,19 +1736,23 @@ impl App {
                         Display::Applying(status) => {
                             ui.add(egui::Spinner::new().size(12.0));
                             ui.label(
-                                egui::RichText::new(format!("Updating… {status}"))
-                                    .color(palette::WARNING)
-                                    .size(12.0),
+                                egui::RichText::new(
+                                    self.t_args("update-updating", &[("status", status.into())]),
+                                )
+                                .color(palette::WARNING)
+                                .size(12.0),
                             );
                         }
                         Display::Failed(message) => {
                             ui.label(
-                                egui::RichText::new(format!("Update failed: {message}"))
-                                    .color(palette::WARNING)
-                                    .size(12.0),
+                                egui::RichText::new(
+                                    self.t_args("update-failed", &[("message", message.into())]),
+                                )
+                                .color(palette::WARNING)
+                                .size(12.0),
                             );
                             ui.add(egui::Hyperlink::from_label_and_url(
-                                egui::RichText::new("Download manually")
+                                egui::RichText::new(self.t("update-download-manually"))
                                     .color(palette::WARNING)
                                     .size(12.0),
                                 notice.url.clone(),
@@ -1717,9 +1761,9 @@ impl App {
                         Display::Idle if self_updatable => {
                             clicked = ui
                                 .link(
-                                    egui::RichText::new(format!(
-                                        "Restart to update (v{})",
-                                        notice.version
+                                    egui::RichText::new(self.t_args(
+                                        "update-restart",
+                                        &[("version", notice.version.to_string().into())],
                                     ))
                                     .color(palette::WARNING)
                                     .size(12.0),
@@ -1728,9 +1772,9 @@ impl App {
                         }
                         Display::Idle => {
                             ui.add(egui::Hyperlink::from_label_and_url(
-                                egui::RichText::new(format!(
-                                    "Update available (v{})",
-                                    notice.version
+                                egui::RichText::new(self.t_args(
+                                    "update-available",
+                                    &[("version", notice.version.to_string().into())],
                                 ))
                                 .color(palette::WARNING)
                                 .size(12.0),
@@ -1917,7 +1961,7 @@ impl App {
                 )
                 .on_hover_text(url.as_str());
                 if ui
-                    .link(egui::RichText::new("Cancel").color(palette::LINK))
+                    .link(egui::RichText::new(self.t("common-cancel")).color(palette::LINK))
                     .clicked()
                 {
                     self.cancel_download();
@@ -1930,7 +1974,7 @@ impl App {
                 ui.label(egui::RichText::new(truncated).color(palette::TEXT_ON_DARK))
                     .on_hover_text(&image.metadata.name);
                 if ui
-                    .link(egui::RichText::new("Cancel").color(palette::LINK))
+                    .link(egui::RichText::new(self.t("common-cancel")).color(palette::LINK))
                     .clicked()
                 {
                     self.cancel_image();
@@ -1943,7 +1987,7 @@ impl App {
                     );
                 }
             } else if self.reading.is_some() {
-                ui.label(egui::RichText::new("Reading…").color(palette::TEXT_ON_DARK));
+                ui.label(egui::RichText::new(self.t("phase-reading")).color(palette::TEXT_ON_DARK));
             } else {
                 // Real buttons stack with no gap between them (confirmed
                 // against a real screenshot's button-to-button spacing).
@@ -1964,11 +2008,14 @@ impl App {
                 } else {
                     ButtonStyle::Primary
                 };
-                if icon_step_button(ui, Icon::File, "Flash from file", file_style, true).clicked() {
+                let flash_from_file = self.t("step-flash-from-file");
+                let flash_from_url = self.t("step-flash-from-url");
+                let clone_drive = self.t("step-clone-drive");
+                if icon_step_button(ui, Icon::File, &flash_from_file, file_style, true).clicked() {
                     self.pick_image();
                 }
                 let url_response =
-                    icon_step_button(ui, Icon::Link, "Flash from URL", ButtonStyle::Ghost, true);
+                    icon_step_button(ui, Icon::Link, &flash_from_url, ButtonStyle::Ghost, true);
                 if url_response.clicked() {
                     self.modal = Modal::UrlEntry {
                         text: String::new(),
@@ -1979,7 +2026,7 @@ impl App {
                     };
                 }
                 let clone_response =
-                    icon_step_button(ui, Icon::Copy, "Clone drive", ButtonStyle::Ghost, true);
+                    icon_step_button(ui, Icon::Copy, &clone_drive, ButtonStyle::Ghost, true);
                 if clone_response.clicked() {
                     self.modal = Modal::DrivePicker {
                         pending: Vec::new(),
@@ -2002,7 +2049,8 @@ impl App {
         {
             [] => {
                 let enabled = self.image.is_some();
-                if step_button(ui, "Select target", ButtonStyle::Primary, enabled).clicked() {
+                let select_target = self.t("step-select-target");
+                if step_button(ui, &select_target, ButtonStyle::Primary, enabled).clicked() {
                     self.modal = Modal::DrivePicker {
                         pending: Vec::new(),
                         purpose: DrivePickerPurpose::FlashTarget,
@@ -2018,11 +2066,14 @@ impl App {
                         .find(|d| d.drive.device == *device)
                         .map(|d| d.drive.description.clone())
                         .unwrap_or_else(|| device.clone()),
-                    _ => format!("{} drives", devices.len()),
+                    _ => self.t_args(
+                        "step-drives-count",
+                        &[("count", (devices.len() as i64).into())],
+                    ),
                 };
                 ui.label(egui::RichText::new(label).color(palette::TEXT_ON_DARK));
                 if ui
-                    .link(egui::RichText::new("Change").color(palette::LINK))
+                    .link(egui::RichText::new(self.t("step-change")).color(palette::LINK))
                     .clicked()
                 {
                     self.modal = Modal::DrivePicker {
@@ -2060,7 +2111,8 @@ impl App {
             |ui| match &self.phase {
                 Phase::Idle => {
                     let ready = self.image.is_some() && !self.selected_drives.is_empty();
-                    if step_button(ui, "Flash!", ButtonStyle::Primary, ready).clicked() {
+                    let flash_now = self.t("step-flash-now");
+                    if step_button(ui, &flash_now, ButtonStyle::Primary, ready).clicked() {
                         self.start_flash();
                     }
                 }
@@ -2070,7 +2122,7 @@ impl App {
                     // anyway (it owns its own, separate prompt), so this is
                     // purely "something is happening," not a cancellable wait.
                     ui.label(
-                        egui::RichText::new("Waiting for administrator approval…")
+                        egui::RichText::new(self.t("step-waiting-admin-approval"))
                             .color(palette::TEXT_ON_DARK),
                     );
                     ui.add(egui::widgets::Spinner::new());
@@ -2135,7 +2187,14 @@ impl App {
 
         let (cancel_clicked, _content_rect) = ui
             .scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
-                render_left_pane(ui, self.image.as_ref(), &drive_label, &progress, &failed)
+                render_left_pane(
+                    ui,
+                    &self.lang,
+                    self.image.as_ref(),
+                    &drive_label,
+                    &progress,
+                    &failed,
+                )
             })
             .inner;
         pane_divider(ui, left_rect.right());
@@ -2388,10 +2447,10 @@ impl App {
         // Wording only, not Etcher's own — real Etcher has no clone feature
         // for `finish.tsx` to have copy for.
         let title = match (self.operation, all_failed) {
-            (Operation::Flash, true) => "Flash Failed.",
-            (Operation::Flash, false) => "Flash Completed!",
-            (Operation::Clone, true) => "Clone Failed.",
-            (Operation::Clone, false) => "Clone Completed!",
+            (Operation::Flash, true) => self.t("result-flash-failed"),
+            (Operation::Flash, false) => self.t("result-flash-completed"),
+            (Operation::Clone, true) => self.t("result-clone-failed"),
+            (Operation::Clone, false) => self.t("result-clone-completed"),
         };
         ui.label(
             egui::RichText::new(title)
@@ -2443,11 +2502,10 @@ impl App {
                     ui.add_space(10.0); // `Txt ml="10px"` between the count and its label
                     // `message.flashSucceed_one`/`_other` in `en.ts`.
                     ui.label(
-                        egui::RichText::new(if successful == 1 {
-                            "Successful target"
-                        } else {
-                            "Successful targets"
-                        })
+                        egui::RichText::new(self.t_args(
+                            "result-successful-target",
+                            &[("count", (successful as i64).into())],
+                        ))
                         .color(palette::TEXT_ON_DARK),
                     );
                 });
@@ -2463,19 +2521,23 @@ impl App {
                     // error-detail modal — out of scope here, so this just
                     // shows the count.
                     ui.label(
-                        egui::RichText::new(if failed == 1 {
-                            "Failed target"
-                        } else {
-                            "Failed targets"
-                        })
+                        egui::RichText::new(
+                            self.t_args(
+                                "result-failed-target",
+                                &[("count", (failed as i64).into())],
+                            ),
+                        )
                         .color(palette::TEXT_ON_DARK),
                     );
                 });
             }
             if !all_failed {
                 let speed_label = match speed_mb_s {
-                    Some(mb_s) => format!("Effective speed: {mb_s:.1} MB/s"),
-                    None => "Effective speed: — MB/s".to_string(),
+                    Some(mb_s) => self.t_args(
+                        "result-effective-speed",
+                        &[("speed", format!("{mb_s:.1}").into())],
+                    ),
+                    None => self.t("result-effective-speed-unknown"),
                 };
                 ui.label(
                     egui::RichText::new(speed_label)
@@ -2491,10 +2553,10 @@ impl App {
         // unlike a modal's buttons. "Clone another" has no Etcher source to
         // match, since clone is this codebase's own addition.
         let label = match self.operation {
-            Operation::Flash => "Flash another",
-            Operation::Clone => "Clone another",
+            Operation::Flash => self.t("result-flash-another"),
+            Operation::Clone => self.t("result-clone-another"),
         };
-        let response = step_button(ui, label, ButtonStyle::Primary, true);
+        let response = step_button(ui, &label, ButtonStyle::Primary, true);
         if response.clicked() {
             // `flash-another.tsx`'s `restart()` calls `deselectAllDrives()`
             // too — a fresh run doesn't keep the old target(s) selected.
@@ -2545,13 +2607,13 @@ impl App {
                 apply_modal_visuals(ui);
                 hold_modal_size(ui);
                 ui.label(
-                    egui::RichText::new("Use Image URL")
+                    egui::RichText::new(self.t("url-modal-title"))
                         .size(24.0)
                         .color(palette::TEXT_ON_LIGHT),
                 );
                 ui.add_space(12.0);
-                let response =
-                    ui.add(egui::TextEdit::singleline(&mut text).hint_text("Enter a valid URL"));
+                let hint = self.t("url-hint-enter-valid-url");
+                let response = ui.add(egui::TextEdit::singleline(&mut text).hint_text(hint));
                 if response.lost_focus()
                     && ui.input(|i| i.key_pressed(egui::Key::Enter))
                     && !text.trim().is_empty()
@@ -2587,7 +2649,7 @@ impl App {
                 let gap = 8.0;
                 let font_id = egui::FontId::new(14.0, button_font_family());
                 let galley = ui.painter().layout_no_wrap(
-                    "Authentication".to_string(),
+                    self.t("url-authentication"),
                     font_id,
                     egui::Color32::PLACEHOLDER,
                 );
@@ -2624,20 +2686,24 @@ impl App {
                     auth_expanded = !auth_expanded;
                 }
                 if auth_expanded {
-                    ui.add(egui::TextEdit::singleline(&mut username).hint_text("Enter username"));
+                    let username_hint = self.t("url-hint-username");
+                    ui.add(egui::TextEdit::singleline(&mut username).hint_text(username_hint));
                     ui.add_space(15.0);
+                    let password_hint = self.t("url-hint-password");
                     ui.add(
                         egui::TextEdit::singleline(&mut password)
-                            .hint_text("Enter password")
+                            .hint_text(password_hint)
                             .password(true),
                     );
                 }
                 ui.add_space(12.0);
+                let cancel_label = self.t("common-cancel");
+                let ok_label = self.t("common-ok");
                 ui.horizontal(|ui| {
-                    if modal_button(ui, "Cancel", false, true, 0.0).clicked() {
+                    if modal_button(ui, &cancel_label, false, true, 0.0).clicked() {
                         cancel = true;
                     }
-                    if modal_button(ui, "OK", true, !text.trim().is_empty(), 0.0).clicked() {
+                    if modal_button(ui, &ok_label, true, !text.trim().is_empty(), 0.0).clicked() {
                         confirm = true;
                     }
                 });
@@ -2663,7 +2729,7 @@ impl App {
                     return;
                 }
                 Ok(SourceInput::Path(_)) => {
-                    error = Some("That's not a URL.".to_string());
+                    error = Some(self.t("url-invalid"));
                 }
                 Err(e) => error = Some(e.message),
             }
@@ -2711,22 +2777,35 @@ impl App {
             DrivePickerPurpose::FlashTarget => (
                 self.assessed.clone(),
                 true,
-                "Select target",
-                "Plug a target drive",
+                self.t("picker-select-target-title"),
+                self.t("picker-plug-target"),
             ),
             DrivePickerPurpose::CloneSource => (
                 self.clone_candidates(None),
                 false,
-                "Select source",
-                "Plug a drive to clone from",
+                self.t("picker-select-source-title"),
+                self.t("picker-plug-source"),
             ),
             DrivePickerPurpose::CloneDestination { source } => (
                 self.clone_candidates(Some(source)),
                 false,
-                "Select destination",
-                "Plug a destination drive",
+                self.t("picker-select-destination-title"),
+                self.t("picker-plug-destination"),
             ),
         };
+        let column_name = self.t("picker-column-name");
+        let column_size = self.t("picker-column-size");
+        let column_location = self.t("picker-column-location");
+        let usbboot_mode_label = self.t("picker-usbboot-mode");
+        let usbboot_unsupported = self.t("picker-usbboot-unsupported");
+        let usbboot_boot = self.t("picker-usbboot-boot");
+        let save_to_file = self.t("picker-save-to-file");
+        let hide_system_drives = self.t("picker-hide-system-drives");
+        let system_drive_warning = self.t("picker-system-drive-warning");
+        let cancel_label = self.t("common-cancel");
+        let select_all_label = self.t("picker-select-all");
+        let select_drive_label = self.t("picker-select-drive");
+        let next_label = self.t("picker-next");
         let mut show_system = self.show_system_in_picker;
         let mut confirm = false;
         let mut cancel = false;
@@ -2890,10 +2969,8 @@ impl App {
                             8,
                         )).show(ui, |ui| {
                             ui.label(
-                                egui::RichText::new(
-                                    "Selecting your system drive is dangerous and will erase your drive!",
-                                )
-                                .color(egui::Color32::WHITE),
+                                egui::RichText::new(&system_drive_warning)
+                                    .color(egui::Color32::WHITE),
                             );
                         });
                         ui.add_space(8.0);
@@ -2976,7 +3053,7 @@ impl App {
                                 if !multi_select {
                                     return;
                                 }
-                                if tri_state_checkbox(ui, header_state).clicked() {
+                                if tri_state_checkbox(ui, header_state, &select_all_label).clicked() {
                                     if header_state == TriState::On {
                                         pending.retain(|device| {
                                             !selectable_displayed.contains(&device.as_str())
@@ -2990,10 +3067,10 @@ impl App {
                                     }
                                 }
                             });
-                            grid_cell_fixed(ui, name_w, "drive_picker_header_name", |ui| header_cell(ui, "Name"));
-                            grid_cell_fixed(ui, size_w, "drive_picker_header_size", |ui| header_cell(ui, "Size"));
+                            grid_cell_fixed(ui, name_w, "drive_picker_header_name", |ui| header_cell(ui, &column_name));
+                            grid_cell_fixed(ui, size_w, "drive_picker_header_size", |ui| header_cell(ui, &column_size));
                             grid_cell_fixed(ui, location_w, "drive_picker_header_location", |ui| {
-                                header_cell(ui, "Location")
+                                header_cell(ui, &column_location)
                             });
                             grid_cell_fixed(ui, badge_w, "drive_picker_header_badge", |ui| header_cell(ui, ""));
                             ui.end_row();
@@ -3019,7 +3096,7 @@ impl App {
                                     checkbox_w,
                                     &format!("drive_checkbox:{}", d.drive.device),
                                     |ui| {
-                                        drive_checkbox(ui, checked, d.selectable);
+                                        drive_checkbox(ui, checked, d.selectable, &select_drive_label);
                                     },
                                 );
 
@@ -3170,14 +3247,14 @@ impl App {
                             // hidden outright.
                             for (id, soc, supported, booting_label) in &usbboot_rows {
                                 grid_cell_fixed(ui, checkbox_w, &format!("usbboot_checkbox:{id}"), |ui| {
-                                    drive_checkbox(ui, false, false);
+                                    drive_checkbox(ui, false, false, &select_drive_label);
                                 });
                                 grid_cell_fixed(ui, name_w, &format!("usbboot_name:{id}"), |ui| {
                                     ui.colored_label(DRIVE_TABLE_TEXT, format!("Compute Module ({soc})"));
                                 });
                                 grid_cell_fixed(ui, size_w, &format!("usbboot_size:{id}"), |_ui| {});
                                 grid_cell_fixed(ui, location_w, &format!("usbboot_location:{id}"), |ui| {
-                                    ui.colored_label(DRIVE_TABLE_TEXT, "USB boot ROM mode");
+                                    ui.colored_label(DRIVE_TABLE_TEXT, &usbboot_mode_label);
                                 });
                                 let can_boot = *supported && booting_label.is_none();
                                 // Same reason every other cell here reads
@@ -3196,13 +3273,13 @@ impl App {
                                                 if !supported {
                                                     ui.colored_label(
                                                         egui::Color32::from_rgb(0x8f, 0x92, 0x97),
-                                                        "Unsupported",
+                                                        &usbboot_unsupported,
                                                     );
                                                 } else if let Some(label) = booting_label {
                                                     ui.colored_label(palette::WARNING, label);
                                                     ui.add(egui::widgets::Spinner::new().size(14.0));
                                                 } else {
-                                                    ui.colored_label(palette::LINK, "Boot");
+                                                    ui.colored_label(palette::LINK, &usbboot_boot);
                                                 }
                                             },
                                         );
@@ -3227,11 +3304,11 @@ impl App {
                                     ui,
                                     checkbox_w,
                                     "drive_picker_file_checkbox",
-                                    |ui| drive_checkbox(ui, file_selected, true),
+                                    |ui| drive_checkbox(ui, file_selected, true, &select_drive_label),
                                 );
                                 let label = match &file {
                                     Some(path) => middle_ellipsis(&path.display().to_string(), 32),
-                                    None => "Save to a file…".to_string(),
+                                    None => save_to_file.clone(),
                                 };
                                 let name_resp = grid_cell_fixed(ui, name_w, "drive_picker_file_name", |ui| {
                                     ui.colored_label(DRIVE_TABLE_TEXT, &label);
@@ -3283,9 +3360,9 @@ impl App {
                             // wording exists upstream); this file only adds
                             // that for a usable toggle, same as before.
                             let text = if show_system {
-                                "Hide system drives".to_string()
+                                hide_system_drives.clone()
                             } else {
-                                format!("Show {hidden} hidden")
+                                self.t_args("picker-show-hidden", &[("count", (hidden as i64).into())])
                             };
                             if ui.link(text).clicked() {
                                 show_system = !show_system;
@@ -3321,7 +3398,7 @@ impl App {
                     egui::vec2(btn_w, button_h),
                 );
                 ui.scope_builder(egui::UiBuilder::new().max_rect(cancel_rect), |ui| {
-                    if modal_button(ui, "Cancel", false, true, btn_w).clicked() {
+                    if modal_button(ui, &cancel_label, false, true, btn_w).clicked() {
                         cancel = true;
                     }
                 });
@@ -3334,14 +3411,17 @@ impl App {
                     // right gate for "Select N" but would leave "Next"
                     // enabled with nothing picked whenever any drive exists.
                     let (label, enabled) = if multi_select {
-                        (format!("Select {}", pending.len()), !truly_empty)
+                        (
+                            self.t_args("picker-select-n", &[("count", (pending.len() as i64).into())]),
+                            !truly_empty,
+                        )
                     } else {
                         // A clone destination is "picked" either as a
                         // drive in `pending` or as the file pseudo-row's
                         // own `file` — the two are kept mutually exclusive
                         // everywhere either is set, so at most one is ever
                         // true at once.
-                        ("Next".to_string(), pending.len() == 1 || file.is_some())
+                        (next_label.clone(), pending.len() == 1 || file.is_some())
                     };
                     if modal_button(ui, &label, true, enabled, btn_w).clicked() {
                         confirm = true;
@@ -3409,6 +3489,12 @@ impl App {
         let mut close = false;
         let mut error_reporting = self.settings_error_reporting;
         let mut update_check = self.settings_update_check;
+        let error_reporting_label = self.t("settings-error-reporting");
+        let privacy_policy_label = self.t("common-privacy-policy");
+        let trim_label = self.t("settings-trim-ext-partitions");
+        let trim_hover = self.t("settings-trim-hover");
+        let auto_update_label = self.t("settings-auto-update");
+        let ok_label = self.t("common-ok");
 
         egui::Window::new("Settings")
             .title_bar(false)
@@ -3416,7 +3502,10 @@ impl App {
             .resizable(false)
             .fixed_size(modal_size(ctx))
             .frame(modal_frame())
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, modal_top_offset()))
+            .anchor(
+                egui::Align2::CENTER_TOP,
+                egui::vec2(0.0, modal_top_offset()),
+            )
             .show(ctx, |ui| {
                 apply_modal_visuals(ui);
                 hold_modal_size(ui);
@@ -3428,15 +3517,14 @@ impl App {
                     toggle_switch(ui, &mut error_reporting);
                     ui.add_space(12.0);
                     ui.label(
-                        egui::RichText::new("Report crashes and anonymous usage to balena.io")
-                            .color(palette::TEXT_ON_LIGHT),
+                        egui::RichText::new(&error_reporting_label).color(palette::TEXT_ON_LIGHT),
                     );
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0 + 12.0); // lines up under the label above, not the toggle
                     ui.add(egui::Hyperlink::from_label_and_url(
-                        egui::RichText::new("Privacy policy")
+                        egui::RichText::new(&privacy_policy_label)
                             .color(palette::LINK)
                             .underline()
                             .size(12.0),
@@ -3451,18 +3539,12 @@ impl App {
                 // `autoBlockmapping`).
                 ui.horizontal(|ui| {
                     let mut trim_always_on = true;
-                    let response =
-                        ui.add_enabled_ui(false, |ui| toggle_switch(ui, &mut trim_always_on)).inner;
-                    response.on_disabled_hover_text(
-                        "Etcher always trims unallocated space on raw images; this isn't optional here.",
-                    );
+                    let response = ui
+                        .add_enabled_ui(false, |ui| toggle_switch(ui, &mut trim_always_on))
+                        .inner;
+                    response.on_disabled_hover_text(trim_hover.clone());
                     ui.add_space(12.0);
-                    ui.label(
-                        egui::RichText::new(
-                            "Trim unallocated space on raw images (in ext-type partitions)",
-                        )
-                        .color(palette::TEXT_ON_LIGHT),
-                    );
+                    ui.label(egui::RichText::new(trim_label.clone()).color(palette::TEXT_ON_LIGHT));
                 });
                 ui.add_space(14.0);
                 // Not a real-Etcher setting (no `settings.tsx` equivalent):
@@ -3473,10 +3555,7 @@ impl App {
                 ui.horizontal(|ui| {
                     toggle_switch(ui, &mut update_check);
                     ui.add_space(12.0);
-                    ui.label(
-                        egui::RichText::new("Automatically check for updates")
-                            .color(palette::TEXT_ON_LIGHT),
-                    );
+                    ui.label(egui::RichText::new(&auto_update_label).color(palette::TEXT_ON_LIGHT));
                 });
                 // `settings.tsx`'s own `mt={18}` on the GitHub/version row.
                 ui.add_space(18.0);
@@ -3519,7 +3598,7 @@ impl App {
                 let button_h = 51.0;
                 ui.add_space((ui.available_height() - button_h).max(0.0));
                 ui.vertical_centered(|ui| {
-                    if modal_button(ui, "OK", true, true, 0.0).clicked() {
+                    if modal_button(ui, &ok_label, true, true, 0.0).clicked() {
                         close = true;
                     }
                 });
@@ -3548,6 +3627,8 @@ impl App {
             return;
         };
         let message = message.clone();
+        let error_title = self.t("error-generic");
+        let ok_label = self.t("common-ok");
         let mut close = false;
         egui::Window::new("Error")
             .title_bar(false)
@@ -3568,7 +3649,7 @@ impl App {
                     );
                     ui.add_space(8.0);
                     ui.label(
-                        egui::RichText::new("Something went wrong")
+                        egui::RichText::new(&error_title)
                             .size(20.0)
                             .strong()
                             .color(palette::TEXT_ON_LIGHT),
@@ -3576,7 +3657,7 @@ impl App {
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new(&message).color(palette::TEXT_ON_LIGHT));
                     ui.add_space(16.0);
-                    if modal_button(ui, "OK", true, true, 0.0).clicked() {
+                    if modal_button(ui, &ok_label, true, true, 0.0).clicked() {
                         close = true;
                     }
                 });
@@ -3597,6 +3678,11 @@ impl App {
             return;
         }
         let mut decision = None;
+        let heading = self.t("telemetry-heading");
+        let body = self.t("telemetry-body");
+        let privacy_policy_label = self.t("common-privacy-policy");
+        let no_thanks_label = self.t("telemetry-no-thanks");
+        let enable_label = self.t("telemetry-enable");
         egui::Window::new("Telemetry")
             .title_bar(false)
             .collapsible(false)
@@ -3608,23 +3694,16 @@ impl App {
                 ui.set_max_width(420.0);
                 ui.vertical_centered(|ui| {
                     ui.label(
-                        egui::RichText::new("Help improve Etcher?")
+                        egui::RichText::new(&heading)
                             .size(20.0)
                             .strong()
                             .color(palette::TEXT_ON_LIGHT),
                     );
                     ui.add_space(8.0);
-                    ui.label(
-                        egui::RichText::new(
-                            "Etcher can send crash reports and anonymous usage counts (which \
-                             front end, whether a flash succeeded) to balena.io. Off unless \
-                             you say yes — change this anytime in Settings.",
-                        )
-                        .color(palette::TEXT_ON_LIGHT),
-                    );
+                    ui.label(egui::RichText::new(&body).color(palette::TEXT_ON_LIGHT));
                     ui.add_space(4.0);
                     ui.add(egui::Hyperlink::from_label_and_url(
-                        egui::RichText::new("Privacy policy")
+                        egui::RichText::new(&privacy_policy_label)
                             .color(palette::LINK)
                             .underline()
                             .size(12.0),
@@ -3632,11 +3711,11 @@ impl App {
                     ));
                     ui.add_space(16.0);
                     ui.horizontal(|ui| {
-                        if modal_button(ui, "No thanks", false, true, 0.0).clicked() {
+                        if modal_button(ui, &no_thanks_label, false, true, 0.0).clicked() {
                             decision = Some(false);
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if modal_button(ui, "Enable", true, true, 0.0).clicked() {
+                            if modal_button(ui, &enable_label, true, true, 0.0).clicked() {
                                 decision = Some(true);
                             }
                         });
@@ -3746,11 +3825,11 @@ enum TriState {
 /// (confirmed showing "−" once some, but not all, selectable rows are
 /// checked, in a real screenshot) is painted by hand — same
 /// `allocate_exact_size`/`Painter` approach as `icon_step_button`.
-fn tri_state_checkbox(ui: &mut egui::Ui, state: TriState) -> egui::Response {
+fn tri_state_checkbox(ui: &mut egui::Ui, state: TriState, label: &str) -> egui::Response {
     let size = 18.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
     response.widget_info(|| {
-        let mut info = egui::WidgetInfo::labeled(egui::Role::CheckBox, true, "Select all");
+        let mut info = egui::WidgetInfo::labeled(egui::Role::CheckBox, true, label);
         info.selected = Some(state != TriState::Off);
         info
     });
@@ -3804,11 +3883,11 @@ fn tri_state_checkbox(ui: &mut egui::Ui, state: TriState) -> egui::Response {
 /// instead of this function separately sensing clicks on just the glyph
 /// (which used to leave the rest of the 36px-wide cell dead, unlike every
 /// other cell in the row — per the user's direct instruction, 2026-12-11).
-fn drive_checkbox(ui: &mut egui::Ui, checked: bool, selectable: bool) {
+fn drive_checkbox(ui: &mut egui::Ui, checked: bool, selectable: bool, label: &str) {
     let size = 18.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     response.widget_info(|| {
-        let mut info = egui::WidgetInfo::labeled(egui::Role::CheckBox, selectable, "Select drive");
+        let mut info = egui::WidgetInfo::labeled(egui::Role::CheckBox, selectable, label);
         info.selected = Some(checked);
         info
     });
@@ -3908,14 +3987,15 @@ fn middle_ellipsis(input: &str, limit: usize) -> String {
 /// progress bar's color does *not* vary by phase in current Etcher
 /// (`progress-button.tsx` always fills it with `colors.accent.secondary`);
 /// see `palette::PROGRESS_FILL`.
-fn phase_caption(phase: etcher_core::FlashPhase) -> &'static str {
+fn phase_caption(lang: &crate::i18n::LanguageIdentifier, phase: etcher_core::FlashPhase) -> String {
     use etcher_core::FlashPhase;
-    match phase {
-        FlashPhase::Decompressing => "Decompressing…",
-        FlashPhase::Flashing => "Flashing…",
-        FlashPhase::Verifying => "Validating…",
-        FlashPhase::Finished => "Finishing…",
-    }
+    let key = match phase {
+        FlashPhase::Decompressing => "phase-decompressing",
+        FlashPhase::Flashing => "phase-flashing",
+        FlashPhase::Verifying => "phase-verifying",
+        FlashPhase::Finished => "phase-finishing",
+    };
+    crate::i18n::t(lang, key)
 }
 
 /// `Flash.tsx`'s `formatSeconds`, ported exactly: `{minutes}m{seconds}s`
@@ -4001,6 +4081,7 @@ fn pane_divider(ui: &mut egui::Ui, x: f32) {
 /// check the vertical/horizontal centering against; not read anywhere else.
 fn render_left_pane(
     ui: &mut egui::Ui,
+    lang: &crate::i18n::LanguageIdentifier,
     image: Option<&SelectedImage>,
     drive_label: &str,
     progress: &Option<etcher_core::FlashProgress>,
@@ -4030,11 +4111,11 @@ fn render_left_pane(
                     .sizing_pass(),
             );
             let (_, probe_rect) =
-                left_pane_content(&mut probe_ui, image, drive_label, progress, failed);
+                left_pane_content(&mut probe_ui, lang, image, drive_label, progress, failed);
             let content_h = probe_rect.height();
             let top_pad = ((avail.height() - content_h) / 2.0).max(0.0);
             ui.add_space(top_pad);
-            left_pane_content(ui, image, drive_label, progress, failed)
+            left_pane_content(ui, lang, image, drive_label, progress, failed)
         })
         .inner
 }
@@ -4060,6 +4141,7 @@ fn render_left_pane(
 /// accurate regardless of what padding came before it.
 fn left_pane_content(
     ui: &mut egui::Ui,
+    lang: &crate::i18n::LanguageIdentifier,
     image: Option<&SelectedImage>,
     drive_label: &str,
     progress: &Option<etcher_core::FlashProgress>,
@@ -4129,8 +4211,8 @@ fn left_pane_content(
         // `ProgressButton`'s own `marginTop: 42`.
         ui.add_space(42.0);
         let caption = match progress {
-            Some(p) => phase_caption(p.phase),
-            None => "Starting…",
+            Some(p) => phase_caption(lang, p.phase),
+            None => crate::i18n::t(lang, "phase-starting"),
         };
         // Hide the position/percentage once there's nothing useful
         // left to say (`Finished`, matching `progress-status.ts`'s
@@ -4167,7 +4249,11 @@ fn left_pane_content(
                 );
             }
             ui.add_space(12.0);
-            let label = if verifying { "Skip" } else { "Cancel" };
+            let label = if verifying {
+                crate::i18n::t(lang, "common-skip")
+            } else {
+                crate::i18n::t(lang, "common-cancel")
+            };
             if ui
                 .link(egui::RichText::new(label).color(palette::LINK))
                 .clicked()
@@ -4194,8 +4280,12 @@ fn left_pane_content(
                 if let Some(eta) = p.eta {
                     ui.add_space(12.0);
                     ui.label(
-                        egui::RichText::new(format!("ETA: {}", format_eta(eta)))
-                            .color(palette::TEXT_ON_DARK_WEAK),
+                        egui::RichText::new(crate::i18n::t_args(
+                            lang,
+                            "result-eta",
+                            &[("eta", format_eta(eta).into())],
+                        ))
+                        .color(palette::TEXT_ON_DARK_WEAK),
                     );
                 }
             });
@@ -5457,8 +5547,14 @@ mod layout_tests {
             // would report the `Frame`'s own pre-padding seed position
             // instead of where the vertically-centered content actually
             // landed.
-            let (_, rect) =
-                render_left_pane(&mut content_ui, Some(&image), "My Drive", &progress, &[]);
+            let (_, rect) = render_left_pane(
+                &mut content_ui,
+                &crate::i18n::langid!("en"),
+                Some(&image),
+                "My Drive",
+                &progress,
+                &[],
+            );
             content_rect = Some(rect);
         });
         let content_rect = content_rect.expect("run_frame calls body at least once");
@@ -5516,5 +5612,32 @@ mod layout_tests {
             row_rect.width() < pane.width() - 10.0,
             "row_rect={row_rect:?} claims the pane's full width instead of shrinking to its content"
         );
+    }
+}
+
+/// Proves the i18n wiring actually changes what gets rendered, end to end
+/// through `App`'s own `t`/`t_args` — `i18n::tests` already checks
+/// `crate::i18n` in isolation (locale mapping, plural selection, fallback),
+/// but not that `App` picks it up at all.
+#[cfg(test)]
+mod i18n_wiring_tests {
+    use super::*;
+
+    #[test]
+    fn switching_app_lang_changes_rendered_text() {
+        let mut app = App::new_without_poller();
+        assert_eq!(app.t("common-cancel"), "Cancel");
+        app.lang = crate::i18n::langid!("zh-CN");
+        assert_eq!(app.t("common-cancel"), "取消");
+    }
+
+    #[test]
+    fn t_args_interpolates_into_app_owned_strings() {
+        let mut app = App::new_without_poller();
+        let one = app.t_args("result-successful-target", &[("count", 1.into())]);
+        app.lang = crate::i18n::langid!("zh-TW");
+        let one_tw = app.t_args("result-successful-target", &[("count", 1.into())]);
+        assert_eq!(one, "Successful target");
+        assert_eq!(one_tw, "燒錄成功");
     }
 }
