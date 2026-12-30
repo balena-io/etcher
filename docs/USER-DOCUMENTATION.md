@@ -24,23 +24,6 @@ How can I configure persistent storage?
 
 Some programs, usually oriented at making GNU/Linux live USB drives, include an option to set persistent storage. This is currently not supported by Etcher, so if you require this functionality, we advise to fallback to [UNetbootin][unetbootin].
 
-Deactivate desktop shortcut prompt on GNU/Linux
------------------------------------------------
-
-This is a feature provided by [AppImages][appimage], where the application prompts the user to automatically register a desktop shortcut to easily access the application.
-
-To deactivate this feature, `touch` any of the files listed below:
-
-- `$HOME/.local/share/appimagekit/no_desktopintegration`
-- `/usr/share/appimagekit/no_desktopintegration`
-- `/etc/appimagekit/no_desktopintegration`
-
-Alternatively, set the `SKIP` environment variable before executing the AppImage:
-
-```sh
-SKIP=1 ./Etcher-<version>-x64.AppImage
-```
-
 Flashing Ubuntu ISOs
 --------------------
 
@@ -148,7 +131,6 @@ Running in older macOS versions
 Etcher's native GUI (`egui`/`eframe`, not Electron) requires macOS 11 (Big Sur) or newer — the packaged `.app`'s `LSMinimumSystemVersion`. The CLI and terminal UI have no such floor baked into packaging, but in practice need whatever version of macOS the Rust toolchain they were built with still supports.
 
 [balena.io]: https://balena.io
-[appimage]: http://appimage.org
 [diskpart]: https://technet.microsoft.com/en-us/library/cc770877(v=ws.11).aspx
 [publishing]: https://github.com/balena-io/etcher/blob/master/docs/PUBLISHING.md
 [windows-usb-tool]: https://www.microsoft.com/en-us/download/windows-usb-dvd-download-tool
