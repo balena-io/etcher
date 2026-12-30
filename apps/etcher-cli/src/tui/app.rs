@@ -346,7 +346,12 @@ impl App {
             .clone()
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_default();
-        self.browser = Some(Browser::new("Select image", dir, Some(SOURCE_EXTENSIONS), true));
+        self.browser = Some(Browser::new(
+            "Select image",
+            dir,
+            Some(SOURCE_EXTENSIONS),
+            true,
+        ));
         true
     }
 

@@ -221,7 +221,11 @@ fn drive_picker_tree() {
         fixture_drive("/dev/disk1", "Internal SSD", 500_000_000_000, true),
     ];
     let mut app = fixture_app(Phase::Idle, Some(fixture_image()), drives.clone());
-    app.modal = Modal::DrivePicker { pending: vec![drives[0].device.clone()] };
+    app.modal = Modal::DrivePicker {
+        pending: vec![drives[0].device.clone()],
+        purpose: DrivePickerPurpose::FlashTarget,
+        file: None,
+    };
     let dump = dump_tree(&run_accesskit_pass(&mut app));
     insta::assert_snapshot!(dump);
 }

@@ -92,6 +92,17 @@ pub fn is_elevated() -> bool {
     platform::is_elevated()
 }
 
+/// Opens a drive purely for reading (`clone`), unlike [`WriteSession`]:
+/// no unmount, no Windows volume lock or dismount, no partition-table
+/// clearing, and nothing is synced or flushed back — none of that makes
+/// sense for an operation that never writes to the source. A mounted drive
+/// can be cloned as-is; the read bypasses the filesystem cache the same way
+/// a write would, so an actively-written-to source can give an inconsistent
+/// snapshot, same as any other raw disk read.
+pub fn open_for_read(drive: &Drive) -> Result<BlockDevice> {
+    platform::open_device_read_only(drive)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

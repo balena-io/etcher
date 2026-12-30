@@ -84,9 +84,9 @@ serde_json.workspace = true
 # test module in source doesn't stop Cargo compiling the crate either way
 # (checked empirically) — so a plain `--no-default-features` build's
 # `cargo test` pays a small, fixed compile cost for these even though it
-# never touches the GUI. Accepted deliberately
-# (2026-12-09): the alternative (a separate workspace crate with its own
-# `pub` surface into `App`) is a bigger lift than this warrants yet.
+# never touches the GUI. Accepted deliberately (2026-12-09): the
+# alternative (a separate workspace crate with its own `pub` surface into
+# `App`) is a bigger lift than this warrants yet.
 insta = "1"
 egui_kittest = { version = "0.37", features = ["eframe", "wgpu", "snapshot"] }
 

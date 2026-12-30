@@ -133,6 +133,16 @@ fn is_large_enough(drive: &Drive, image: Option<&ImageRequirements>) -> bool {
     drive.size >= image.size.unwrap_or(0)
 }
 
+/// Whether `path` is on one of the drive's mounted filesystems — e.g. a
+/// clone destination file that would overwrite part of the drive being read
+/// from. The same check `statuses` uses for [`Status::SourceDrive`], just
+/// public: cloning has no `ImageRequirements` (there's no image, the source
+/// is the drive itself), so it calls this directly instead of going through
+/// `statuses`.
+pub fn drive_contains_path(drive: &Drive, path: &Path) -> bool {
+    contains_path(drive, path)
+}
+
 /// Whether `path` is on one of the drive's mounted filesystems.
 fn contains_path(drive: &Drive, path: &Path) -> bool {
     // Resolve symlinks (e.g. macOS /var -> /private/var) so the path matches
@@ -303,5 +313,17 @@ mod tests {
         );
         let assessed = assess(vec![d], Some(&img));
         assert!(!assessed[0].selectable);
+    }
+
+    #[test]
+    fn drive_contains_path_matches_a_mounted_destination() {
+        let dir = std::env::temp_dir();
+        let mut d = drive(8_000_000_000);
+        d.mountpoints = vec![Mountpoint {
+            path: std::fs::canonicalize(&dir).unwrap().display().to_string(),
+            label: None,
+        }];
+        assert!(drive_contains_path(&d, &dir.join("clone-out.img")));
+        assert!(!drive_contains_path(&d, Path::new("/definitely/not/mounted/x.img")));
     }
 }

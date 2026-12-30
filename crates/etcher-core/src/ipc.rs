@@ -49,8 +49,51 @@ pub enum Request {
         /// The user confirmed writing to a system drive.
         allow_system: bool,
     },
+    /// Read `source_device` raw and write it to `destination`. Unlike
+    /// `Flash`, nothing streams from the terminal UI to the helper first —
+    /// the helper opens the source drive itself (already privileged, same
+    /// as any `Flash` destination), so this message is enough to start.
+    Clone {
+        source_device: String,
+        destination: CloneDestination,
+        /// Ignored (forced off) when `destination` is `File`: there's
+        /// nothing to read back and compare against over a one-way stream.
+        verify: bool,
+        /// The user confirmed writing to a system drive.
+        allow_system: bool,
+    },
+    /// Stops whatever `Flash` or `Clone` request is running. For `Flash`
+    /// (and a `Clone` with a `Drive` destination), this rides in on the
+    /// image-frame stream itself (`FrameSender::cancel`); a `Clone` with a
+    /// `File` destination has no such stream running the other way, so the
+    /// helper keeps listening for this message on the main connection for
+    /// as long as the request is in flight.
     Cancel,
 }
+
+/// Where a [`Request::Clone`]'s bytes end up.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum CloneDestination {
+    /// The helper opens this drive itself and writes to it directly, same
+    /// as a `Flash` destination — both ends are already privileged, so
+    /// there's no user-supplied path for the helper to blindly trust here.
+    Drive { device: String },
+    /// The helper never learns this file's path at all: it only gets a
+    /// second loopback address (a fresh [`HelperListener`] the terminal UI
+    /// opens just for this) to connect to and stream the source drive's
+    /// bytes back over, so the file itself is opened and written by the
+    /// unprivileged side that's already allowed to touch the user's
+    /// filesystem — the same reasoning as "the helper never opens the
+    /// image" for `Flash`, just in the opposite direction.
+    File { addr: String, token_path: String },
+}
+
+/// Sent back over a `File` clone's data connection once every byte has been
+/// written and flushed to disk, so the helper's `finish()` doesn't report
+/// success before the file is actually durable.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CloneFileWritten;
 
 /// What the helper needs to know about the image the terminal UI streams to it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -524,6 +567,50 @@ mod tests {
             Ok(_) => panic!("nothing connected"),
         };
         assert_eq!(err.code, ErrorCode::Cancelled);
+    }
+
+    #[test]
+    fn clone_file_destination_round_trips_through_json() {
+        let request = Request::Clone {
+            source_device: "/dev/disk4".into(),
+            destination: CloneDestination::File {
+                addr: "127.0.0.1:9".into(),
+                token_path: "/tmp/token".into(),
+            },
+            verify: false,
+            allow_system: false,
+        };
+        let text = serde_json::to_string(&request).unwrap();
+        let back: Request = serde_json::from_str(&text).unwrap();
+        match back {
+            Request::Clone {
+                source_device,
+                destination: CloneDestination::File { addr, token_path },
+                verify,
+                allow_system,
+            } => {
+                assert_eq!(source_device, "/dev/disk4");
+                assert_eq!(addr, "127.0.0.1:9");
+                assert_eq!(token_path, "/tmp/token");
+                assert!(!verify);
+                assert!(!allow_system);
+            }
+            other => panic!("expected a File clone request, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn clone_file_written_acknowledgement_round_trips_over_a_connection() {
+        let listener = HelperListener::new().unwrap();
+        let addr = listener.addr().to_string();
+        let token_path = listener.token_path().to_path_buf();
+        let helper = std::thread::spawn(move || {
+            let mut conn = connect_to_ui(&addr, &token_path).unwrap();
+            conn.recv::<CloneFileWritten>().unwrap().is_some()
+        });
+        let mut ui = listener.accept(Duration::from_secs(5), || true).unwrap();
+        ui.send(&CloneFileWritten).unwrap();
+        assert!(helper.join().unwrap());
     }
 
     #[test]
