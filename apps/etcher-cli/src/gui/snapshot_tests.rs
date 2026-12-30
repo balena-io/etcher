@@ -57,15 +57,20 @@ fn run_accesskit_pass(app: &mut App) -> TreeUpdate {
     egui_extras::install_image_loaders(&ctx);
     ctx.enable_accesskit();
     let input = || egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 480.0))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 480.0),
+        )),
         ..Default::default()
     };
     let mut frame = eframe::Frame::_new_kittest();
     let mut one_frame = || {
         let output = ctx.run_ui(input(), |ctx| {
-            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                app.ui(ui, &mut frame);
-            });
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    app.ui(ui, &mut frame);
+                });
         });
         let update = output.platform_output.accesskit_update.clone();
         output.drop_without_applying_deltas();
@@ -98,7 +103,8 @@ fn dump_tree(update: &TreeUpdate) -> String {
     let Some(tree) = &update.tree else {
         return "(no tree: nothing focused a root)".to_string();
     };
-    let nodes: BTreeMap<NodeId, &Node> = update.nodes.iter().map(|(id, node)| (*id, node)).collect();
+    let nodes: BTreeMap<NodeId, &Node> =
+        update.nodes.iter().map(|(id, node)| (*id, node)).collect();
     let mut out = String::new();
     write_node(&nodes, tree.root, 0, &mut out);
     out
@@ -112,7 +118,13 @@ fn write_node(nodes: &BTreeMap<NodeId, &Node>, id: NodeId, depth: usize, out: &m
     };
     let label = node.label().or(node.value());
     let bounds = node.bounds().map(|r| {
-        format!(" [{:.0},{:.0} {:.0}x{:.0}]", r.x0.round(), r.y0.round(), (r.x1 - r.x0).round(), (r.y1 - r.y0).round())
+        format!(
+            " [{:.0},{:.0} {:.0}x{:.0}]",
+            r.x0.round(),
+            r.y0.round(),
+            (r.x1 - r.x0).round(),
+            (r.y1 - r.y0).round()
+        )
     });
     let mut flags = Vec::new();
     if node.is_disabled() {
@@ -121,7 +133,11 @@ fn write_node(nodes: &BTreeMap<NodeId, &Node>, id: NodeId, depth: usize, out: &m
     if let Some(toggled) = node.toggled() {
         flags.push(format!("toggled={toggled:?}"));
     }
-    let flags = if flags.is_empty() { String::new() } else { format!(" ({})", flags.join(", ")) };
+    let flags = if flags.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", flags.join(", "))
+    };
     out.push_str(&format!(
         "{indent}{:?}{}{}{}\n",
         node.role(),
@@ -255,7 +271,11 @@ fn running_screen_tree() {
 
 #[test]
 fn done_screen_tree() {
-    let phase = Phase::Done { successful: vec!["disk4".to_string()], failed: Vec::new(), speed_mb_s: Some(140.5) };
+    let phase = Phase::Done {
+        successful: vec!["disk4".to_string()],
+        failed: Vec::new(),
+        speed_mb_s: Some(140.5),
+    };
     let mut app = fixture_app(phase, Some(fixture_image()), Vec::new());
     let dump = dump_tree(&run_accesskit_pass(&mut app));
     insta::assert_snapshot!(dump);

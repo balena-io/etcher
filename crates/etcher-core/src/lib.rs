@@ -11,7 +11,7 @@ mod progress;
 mod stage;
 
 pub use cancel::CancelToken;
-pub use error::{EtcherError, ErrorCode, Result};
+pub use error::{ErrorCode, EtcherError, Result};
 pub use event::{Event, EventSink, LogLevel, NdjsonSink, NullSink};
 pub use progress::{FlashPhase, FlashProgress, ProgressTracker};
 pub use stage::{Stage, StageState};

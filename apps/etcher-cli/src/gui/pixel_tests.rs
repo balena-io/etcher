@@ -61,8 +61,8 @@
 //! re-confirming).
 use std::path::PathBuf;
 
-use etcher_core::{FlashPhase, FlashProgress};
 use egui_kittest::Harness;
+use etcher_core::{FlashPhase, FlashProgress};
 
 use super::*;
 
@@ -147,7 +147,11 @@ fn running_screen_pixels() {
 #[test]
 #[ignore = "needs a real GPU adapter"]
 fn done_screen_pixels() {
-    let phase = Phase::Done { successful: vec!["disk4".to_string()], failed: Vec::new(), speed_mb_s: Some(140.5) };
+    let phase = Phase::Done {
+        successful: vec!["disk4".to_string()],
+        failed: Vec::new(),
+        speed_mb_s: Some(140.5),
+    };
     let mut harness = harness_for(phase, Some(fixture_image()));
     harness.run();
     harness.snapshot("gui_done");

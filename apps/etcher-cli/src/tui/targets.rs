@@ -138,9 +138,7 @@ impl Targets {
 
     fn rows(&self, selected: Option<&Target>) -> Vec<Row> {
         let mut rows = Vec::new();
-        let is_selected_drive = |d: &AssessedDrive| {
-            matches!(selected, Some(Target::Drives(devices)) if devices.contains(&d.drive.device))
-        };
+        let is_selected_drive = |d: &AssessedDrive| matches!(selected, Some(Target::Drives(devices)) if devices.contains(&d.drive.device));
         rows.push(Row::Text(Line::from(vec![
             "Drives".bold(),
             Span::styled("   space: select several · enter: continue", theme::MUTED),

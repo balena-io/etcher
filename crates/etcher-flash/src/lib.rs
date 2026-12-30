@@ -13,12 +13,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+use crossbeam_channel::{Sender, bounded};
 use etcher_core::{
-    CHUNK_SIZE, CancelToken, EtcherError, ErrorCode, Event, EventSink, FlashPhase,
+    CHUNK_SIZE, CancelToken, ErrorCode, EtcherError, Event, EventSink, FlashPhase,
     PROGRESS_INTERVAL, ProgressTracker, Result,
 };
 use etcher_image::{BlockMap, Image};
-use crossbeam_channel::{Sender, bounded};
 use xxhash_rust::xxh3::Xxh3;
 
 pub use target::{FileTarget, Target, TargetReader};
@@ -105,7 +105,11 @@ pub fn flash(
         compressed_size: image.metadata().compressed_size,
         reader: Box::new(reader),
         root_position,
-        block_map: image.metadata().block_map.as_ref().map(BlockMap::mapped_byte_ranges),
+        block_map: image
+            .metadata()
+            .block_map
+            .as_ref()
+            .map(BlockMap::mapped_byte_ranges),
     };
     flash_source(source, targets, options, events, cancel)
 }

@@ -37,16 +37,20 @@ mod raspberrypi {
     pub const START_CD_ELF: &[u8] = include_bytes!("../blobs/raspberrypi/start_cd.elf");
     pub const FIXUP_CD_DAT: &[u8] = include_bytes!("../blobs/raspberrypi/fixup_cd.dat");
     pub const CONFIG_TXT: &[u8] = include_bytes!("../blobs/raspberrypi/config.txt");
-    pub const BCM2708_RPI_0_W_DTB: &[u8] = include_bytes!("../blobs/raspberrypi/bcm2708-rpi-0-w.dtb");
+    pub const BCM2708_RPI_0_W_DTB: &[u8] =
+        include_bytes!("../blobs/raspberrypi/bcm2708-rpi-0-w.dtb");
     pub const BCM2708_RPI_B_DTB: &[u8] = include_bytes!("../blobs/raspberrypi/bcm2708-rpi-b.dtb");
     pub const BCM2708_RPI_B_PLUS_DTB: &[u8] =
         include_bytes!("../blobs/raspberrypi/bcm2708-rpi-b-plus.dtb");
     pub const BCM2708_RPI_CM_DTB: &[u8] = include_bytes!("../blobs/raspberrypi/bcm2708-rpi-cm.dtb");
-    pub const BCM2709_RPI_2_B_DTB: &[u8] = include_bytes!("../blobs/raspberrypi/bcm2709-rpi-2-b.dtb");
-    pub const BCM2710_RPI_3_B_DTB: &[u8] = include_bytes!("../blobs/raspberrypi/bcm2710-rpi-3-b.dtb");
+    pub const BCM2709_RPI_2_B_DTB: &[u8] =
+        include_bytes!("../blobs/raspberrypi/bcm2709-rpi-2-b.dtb");
+    pub const BCM2710_RPI_3_B_DTB: &[u8] =
+        include_bytes!("../blobs/raspberrypi/bcm2710-rpi-3-b.dtb");
     pub const BCM2710_RPI_3_B_PLUS_DTB: &[u8] =
         include_bytes!("../blobs/raspberrypi/bcm2710-rpi-3-b-plus.dtb");
-    pub const BCM2710_RPI_CM3_DTB: &[u8] = include_bytes!("../blobs/raspberrypi/bcm2710-rpi-cm3.dtb");
+    pub const BCM2710_RPI_CM3_DTB: &[u8] =
+        include_bytes!("../blobs/raspberrypi/bcm2710-rpi-cm3.dtb");
     pub const DWC2_DTBO: &[u8] = include_bytes!("../blobs/raspberrypi/overlays/dwc2.dtbo");
 }
 
@@ -70,7 +74,10 @@ impl BlobSet {
 
 impl Blobs for BlobSet {
     fn get(&self, filename: &str) -> Result<Option<Vec<u8>>> {
-        if let Some(lazy) = LAZY_BLOBS.iter().find(|b| b.folder == self.folder && b.filename == filename) {
+        if let Some(lazy) = LAZY_BLOBS
+            .iter()
+            .find(|b| b.folder == self.folder && b.filename == filename)
+        {
             return Ok(Some(fetch::fetch(lazy)?));
         }
         let embedded: Option<&'static [u8]> = match (self.folder, filename) {
@@ -84,7 +91,9 @@ impl Blobs for BlobSet {
             ("raspberrypi", "bcm2708-rpi-cm.dtb") => Some(raspberrypi::BCM2708_RPI_CM_DTB),
             ("raspberrypi", "bcm2709-rpi-2-b.dtb") => Some(raspberrypi::BCM2709_RPI_2_B_DTB),
             ("raspberrypi", "bcm2710-rpi-3-b.dtb") => Some(raspberrypi::BCM2710_RPI_3_B_DTB),
-            ("raspberrypi", "bcm2710-rpi-3-b-plus.dtb") => Some(raspberrypi::BCM2710_RPI_3_B_PLUS_DTB),
+            ("raspberrypi", "bcm2710-rpi-3-b-plus.dtb") => {
+                Some(raspberrypi::BCM2710_RPI_3_B_PLUS_DTB)
+            }
             ("raspberrypi", "bcm2710-rpi-cm3.dtb") => Some(raspberrypi::BCM2710_RPI_CM3_DTB),
             ("raspberrypi", "overlays/dwc2.dtbo") => Some(raspberrypi::DWC2_DTBO),
             ("cm4", "bootcode.bin") => Some(cm4::BOOTCODE_BIN),
@@ -113,7 +122,10 @@ mod tests {
 
     #[test]
     fn an_unknown_file_or_folder_is_not_found() {
-        assert_eq!(BlobSet::new("raspberrypi").get("nonexistent.bin").unwrap(), None);
+        assert_eq!(
+            BlobSet::new("raspberrypi").get("nonexistent.bin").unwrap(),
+            None
+        );
         assert_eq!(BlobSet::new("rpi5").get("bootcode5.bin").unwrap(), None);
     }
 
@@ -133,7 +145,15 @@ mod tests {
         // "handled elsewhere" rather than falling through to `None`
         // outright would require network access this test suite doesn't
         // have; see fetch.rs's own tests for what's checked without one).
-        assert!(LAZY_BLOBS.iter().any(|b| b.folder == "raspberrypi" && b.filename == "kernel.img"));
-        assert!(LAZY_BLOBS.iter().any(|b| b.folder == "raspberrypi" && b.filename == "kernel7.img"));
+        assert!(
+            LAZY_BLOBS
+                .iter()
+                .any(|b| b.folder == "raspberrypi" && b.filename == "kernel.img")
+        );
+        assert!(
+            LAZY_BLOBS
+                .iter()
+                .any(|b| b.folder == "raspberrypi" && b.filename == "kernel7.img")
+        );
     }
 }

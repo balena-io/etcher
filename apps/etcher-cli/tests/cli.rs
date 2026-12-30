@@ -274,7 +274,11 @@ fn flash_from_url_overlaps_downloading_with_writing() {
         overlapped,
         "destination file never grew before the download's second half was released"
     );
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(std::fs::read(&out).unwrap(), body);
 }
 

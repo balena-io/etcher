@@ -143,11 +143,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use eframe::egui;
 use etcher_core::{CancelToken, Event, Result};
 use etcher_drives::{AssessedDrive, Drive, ImageRequirements, Status};
 use etcher_flash::{FlashOptions, Target};
 use etcher_image::{Image, SourceInput, SourceMetadata};
-use eframe::egui;
 
 use crate::Exit;
 use crate::flash_client;
@@ -600,17 +600,18 @@ impl App {
         self.download_cancel = Some(cancel.clone());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let result = etcher_image::fetch_streaming(&url, Arc::new(etcher_core::NullSink), &cancel)
-                .and_then(|download| {
-                    let metadata = Image::open_growing(
-                        &download.path,
-                        download.state.clone(),
-                        download.total,
-                    )?
-                    .metadata()
-                    .clone();
-                    Ok((download, metadata))
-                });
+            let result =
+                etcher_image::fetch_streaming(&url, Arc::new(etcher_core::NullSink), &cancel)
+                    .and_then(|download| {
+                        let metadata = Image::open_growing(
+                            &download.path,
+                            download.state.clone(),
+                            download.total,
+                        )?
+                        .metadata()
+                        .clone();
+                        Ok((download, metadata))
+                    });
             let _ = tx.send(Msg::ImageDownloaded {
                 generation,
                 result: Box::new(result),
@@ -789,9 +790,7 @@ impl App {
                 }
             }
             Event::Done {
-                successful,
-                failed,
-                ..
+                successful, failed, ..
             } => {
                 self.cancel = None;
                 self.elevated = None;
@@ -800,7 +799,11 @@ impl App {
                     .take()
                     .filter(|bps| *bps > 0.0)
                     .map(|bps| bps / 1_000_000.0);
-                self.phase = Phase::Done { successful, failed, speed_mb_s };
+                self.phase = Phase::Done {
+                    successful,
+                    failed,
+                    speed_mb_s,
+                };
             }
             Event::Failed { error } => {
                 self.cancel = None;
@@ -845,9 +848,11 @@ impl App {
         let allow_system = drives
             .iter()
             .any(|d| d.statuses.iter().any(|s| s.status == Status::SystemDrive));
-        let dangerous = drives
-            .iter()
-            .any(|d| d.statuses.iter().any(|s| matches!(s.status, Status::SystemDrive | Status::LargeDrive)));
+        let dangerous = drives.iter().any(|d| {
+            d.statuses
+                .iter()
+                .any(|s| matches!(s.status, Status::SystemDrive | Status::LargeDrive))
+        });
         if dangerous {
             self.modal = Modal::ConfirmFlash {
                 drives,
@@ -913,14 +918,16 @@ impl App {
                     None => Image::open(&path)?,
                 };
                 let requirements = ImageRequirements::new(&path, image.metadata());
-                let (open_drives, targets) = OpenDrives::open(&requirements, &devices, allow_system)?;
+                let (open_drives, targets) =
+                    OpenDrives::open(&requirements, &devices, allow_system)?;
                 let sink = {
                     let tx = tx.clone();
                     move |event: Event| {
                         let _ = tx.send(Msg::Flash(event));
                     }
                 };
-                let result = etcher_flash::flash(&image, targets, &FlashOptions::default(), &sink, &cancel);
+                let result =
+                    etcher_flash::flash(&image, targets, &FlashOptions::default(), &sink, &cancel);
                 open_drives.finish();
                 result.map(|_| ())
             })();
@@ -962,7 +969,11 @@ impl App {
     /// system or unusually-large drive (`start_flash` only opens this modal
     /// when `dangerous`); copy differs between the two cases.
     fn render_confirm_flash(&mut self, ctx: &egui::Context) {
-        let Modal::ConfirmFlash { drives, allow_system } = &self.modal else {
+        let Modal::ConfirmFlash {
+            drives,
+            allow_system,
+        } = &self.modal
+        else {
             return;
         };
         let devices: Vec<String> = drives.iter().map(|d| d.drive.device.clone()).collect();
@@ -1013,9 +1024,16 @@ impl App {
                     );
                     ui.add_space(8.0);
                     ui.label(
-                        egui::RichText::new("WARNING!").size(24.0).strong().color(palette::WARNING),
+                        egui::RichText::new("WARNING!")
+                            .size(24.0)
+                            .strong()
+                            .color(palette::WARNING),
                     );
-                    ui.label(egui::RichText::new(subtitle).size(24.0).color(palette::TEXT_ON_LIGHT));
+                    ui.label(
+                        egui::RichText::new(subtitle)
+                            .size(24.0)
+                            .color(palette::TEXT_ON_LIGHT),
+                    );
                     ui.add_space(16.0);
                     // Real Etcher: a scrollable box (bg #fff5e6, max-height
                     // 100px) listing each flagged drive with an <hr> between
@@ -1046,7 +1064,11 @@ impl App {
                             }
                         });
                     ui.add_space(16.0);
-                    ui.label(egui::RichText::new(cta).strong().color(palette::TEXT_ON_LIGHT));
+                    ui.label(
+                        egui::RichText::new(cta)
+                            .strong()
+                            .color(palette::TEXT_ON_LIGHT),
+                    );
                     ui.add_space(16.0);
                     // Per the user's direct instruction (2026-12-11): the
                     // accept button moves to the right edge, Cancel stays
@@ -1119,7 +1141,10 @@ impl App {
             self.phase = Phase::Failed(format!("{source} is no longer connected."));
             return;
         };
-        self.modal = Modal::ConfirmClone(Box::new(ConfirmCloneState { source, destination }));
+        self.modal = Modal::ConfirmClone(Box::new(ConfirmCloneState {
+            source,
+            destination,
+        }));
     }
 
     /// This codebase's own confirmation screen for clone — same chrome as
@@ -1133,7 +1158,11 @@ impl App {
         let destination = state.destination.clone();
         let dest_label = match &destination {
             CloneDestinationKind::Drive(d) => {
-                format!("{} ({})", d.drive.description, crate::fmt::bytes(d.drive.size))
+                format!(
+                    "{} ({})",
+                    d.drive.description,
+                    crate::fmt::bytes(d.drive.size)
+                )
             }
             CloneDestinationKind::File(path) => path.display().to_string(),
         };
@@ -1157,7 +1186,12 @@ impl App {
                         .fit_to_exact_size(egui::vec2(32.0, 32.0)),
                     );
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new("WARNING!").size(24.0).strong().color(palette::WARNING));
+                    ui.label(
+                        egui::RichText::new("WARNING!")
+                            .size(24.0)
+                            .strong()
+                            .color(palette::WARNING),
+                    );
                     ui.label(
                         egui::RichText::new(format!(
                             "This erases everything currently on {dest_label}."
@@ -1209,7 +1243,12 @@ impl App {
             self.begin_clone_in_process(source.drive.device, destination, allow_system);
         } else {
             self.phase = Phase::Authorising;
-            clone::begin(source.drive.device, destination, allow_system, self.tx.clone());
+            clone::begin(
+                source.drive.device,
+                destination,
+                allow_system,
+                self.tx.clone(),
+            );
         }
     }
 
@@ -1269,12 +1308,21 @@ impl App {
                         }
                         CloneDestinationKind::File(path) => {
                             let target = etcher_flash::FileTarget::create(&path).map_err(|e| {
-                                etcher_core::EtcherError::io(format!("opening {}", path.display()), e)
+                                etcher_core::EtcherError::io(
+                                    format!("opening {}", path.display()),
+                                    e,
+                                )
                             })?;
                             (vec![Box::new(target)], None)
                         }
                     };
-                let result = etcher_flash::flash_source(source, targets, &FlashOptions::default(), &sink, &cancel);
+                let result = etcher_flash::flash_source(
+                    source,
+                    targets,
+                    &FlashOptions::default(),
+                    &sink,
+                    &cancel,
+                );
                 if let Some(open_drives) = open_drives {
                     open_drives.finish();
                 }
@@ -1303,7 +1351,8 @@ impl eframe::App for App {
         // *entire remaining height* as its area, and centering inside that
         // (as this used to, via a `set_min_size` on the outer `ui`) scatters
         // content around the middle of the window instead of near the top.
-        ui.painter().rect_filled(ui.max_rect(), 0.0, palette::DARK_BG);
+        ui.painter()
+            .rect_filled(ui.max_rect(), 0.0, palette::DARK_BG);
         // The header is its own full-width, ~40px-tall band (`theme.ts`'s
         // `header.height: '40px'`) — *not* inset by the margined content
         // Frame below it (that was the "header sits ~16px low, icons ~22px
@@ -1344,9 +1393,19 @@ impl eframe::App for App {
                     // natural flow position instead of starting flush
                     // after it, pushing the running screen down further
                     // than the otherwise-identical finish screen.
-                    egui::Margin { left: 0, right: 0, top: 0, bottom: 20 }
+                    egui::Margin {
+                        left: 0,
+                        right: 0,
+                        top: 0,
+                        bottom: 20,
+                    }
                 } else {
-                    egui::Margin { left: 55, right: 55, top: 110, bottom: 18 }
+                    egui::Margin {
+                        left: 55,
+                        right: 55,
+                        top: 110,
+                        bottom: 18,
+                    }
                 })
                 .show(ui, |ui| {
                     self.steps_row(ui);
@@ -1398,7 +1457,8 @@ impl App {
                 // `self.update_apply`.
                 let idle = matches!(self.phase, Phase::Idle);
                 let self_updatable = idle
-                    && crate::update::apply::how_to_update() != crate::update::apply::Method::ManualLink;
+                    && crate::update::apply::how_to_update()
+                        != crate::update::apply::Method::ManualLink;
                 enum Display {
                     Idle,
                     Applying(String),
@@ -1490,8 +1550,10 @@ impl App {
                     ui.allocate_exact_size(egui::vec2(72.0, 18.0), egui::Sense::hover());
                 // 72×18, same as `MainPage.tsx:368`'s `width="72px"` (the
                 // logo's own viewBox is 72×18, so height follows).
-                egui::Image::new(egui::include_image!("../../assets/gui/etcher-logo-light.svg"))
-                    .paint_at(ui, rect.translate(egui::vec2(0.0, (32.0 - 18.0) / 2.0)));
+                egui::Image::new(egui::include_image!(
+                    "../../assets/gui/etcher-logo-light.svg"
+                ))
+                .paint_at(ui, rect.translate(egui::vec2(0.0, (32.0 - 18.0) / 2.0)));
             });
             columns[2].with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                 // `header_icon`'s own hit/hover box is 32px (bigger than the
@@ -1543,8 +1605,9 @@ impl App {
         // CSS (`StepBorder`, `top: 19px` relative to the row), not part of
         // a taller strip the icons are then centered inside.
         let (rect, _) = ui.allocate_exact_size(egui::vec2(content_w, 40.0), egui::Sense::hover());
-        let centers: Vec<egui::Pos2> =
-            (0..3).map(|i| egui::pos2(col_left(i) + col_w / 2.0, rect.center().y)).collect();
+        let centers: Vec<egui::Pos2> = (0..3)
+            .map(|i| egui::pos2(col_left(i) + col_w / 2.0, rect.center().y))
+            .collect();
         let painter = ui.painter_at(rect);
 
         let line1_done = self.image.is_some();
@@ -1554,8 +1617,13 @@ impl App {
         // disabled `colors.dark.disabled.foreground` (`TEXT_ON_DARK_DISABLED`,
         // already pre-blended the same way) — not the `LINE_MUTED` guess
         // this used before real source values were read.
-        let line_color =
-            |done: bool| if done { egui::Color32::WHITE } else { palette::TEXT_ON_DARK_DISABLED };
+        let line_color = |done: bool| {
+            if done {
+                egui::Color32::WHITE
+            } else {
+                palette::TEXT_ON_DARK_DISABLED
+            }
+        };
         // `StepBorder`'s real `width: 120px`, centered in the gap between
         // each pair of columns — not spanning from icon-edge to icon-edge,
         // which (with 64px of icon padding subtracted) came out far longer
@@ -1624,9 +1692,14 @@ impl App {
                 // overflowing this 200px-wide column.
                 ui.add(egui::widgets::Spinner::new().color(palette::TEXT_ON_DARK));
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new(middle_ellipsis(url, 20)).color(palette::TEXT_ON_DARK_WEAK))
-                    .on_hover_text(url.as_str());
-                if ui.link(egui::RichText::new("Cancel").color(palette::LINK)).clicked() {
+                ui.label(
+                    egui::RichText::new(middle_ellipsis(url, 20)).color(palette::TEXT_ON_DARK_WEAK),
+                )
+                .on_hover_text(url.as_str());
+                if ui
+                    .link(egui::RichText::new("Cancel").color(palette::LINK))
+                    .clicked()
+                {
                     self.cancel_download();
                 }
             } else if let Some(image) = &self.image {
@@ -1636,12 +1709,18 @@ impl App {
                 let truncated = middle_ellipsis(&image.metadata.name, 20);
                 ui.label(egui::RichText::new(truncated).color(palette::TEXT_ON_DARK))
                     .on_hover_text(&image.metadata.name);
-                if ui.link(egui::RichText::new("Cancel").color(palette::LINK)).clicked() {
+                if ui
+                    .link(egui::RichText::new("Cancel").color(palette::LINK))
+                    .clicked()
+                {
                     self.cancel_image();
                     return;
                 }
                 if let Some(size) = image.metadata.size {
-                    ui.label(egui::RichText::new(crate::fmt::bytes(size)).color(palette::TEXT_ON_DARK_WEAK));
+                    ui.label(
+                        egui::RichText::new(crate::fmt::bytes(size))
+                            .color(palette::TEXT_ON_DARK_WEAK),
+                    );
                 }
             } else if self.reading.is_some() {
                 ui.label(egui::RichText::new("Reading…").color(palette::TEXT_ON_DARK));
@@ -1660,11 +1739,16 @@ impl App {
                 // answer (see its doc); each button's own hover-to-
                 // `PRIMARY_BG_HOVER` swap (in `icon_step_button`) still
                 // covers highlighting whichever one is actually hovered.
-                let file_style = if self.other_source_hovered { ButtonStyle::Ghost } else { ButtonStyle::Primary };
+                let file_style = if self.other_source_hovered {
+                    ButtonStyle::Ghost
+                } else {
+                    ButtonStyle::Primary
+                };
                 if icon_step_button(ui, Icon::File, "Flash from file", file_style, true).clicked() {
                     self.pick_image();
                 }
-                let url_response = icon_step_button(ui, Icon::Link, "Flash from URL", ButtonStyle::Ghost, true);
+                let url_response =
+                    icon_step_button(ui, Icon::Link, "Flash from URL", ButtonStyle::Ghost, true);
                 if url_response.clicked() {
                     self.modal = Modal::UrlEntry {
                         text: String::new(),
@@ -1674,7 +1758,8 @@ impl App {
                         password: String::new(),
                     };
                 }
-                let clone_response = icon_step_button(ui, Icon::Copy, "Clone drive", ButtonStyle::Ghost, true);
+                let clone_response =
+                    icon_step_button(ui, Icon::Copy, "Clone drive", ButtonStyle::Ghost, true);
                 if clone_response.clicked() {
                     self.modal = Modal::DrivePicker {
                         pending: Vec::new(),
@@ -1691,7 +1776,10 @@ impl App {
     }
 
     fn target_column(&mut self, ui: &mut egui::Ui) {
-        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| match self.selected_drives.as_slice() {
+        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| match self
+            .selected_drives
+            .as_slice()
+        {
             [] => {
                 let enabled = self.image.is_some();
                 if step_button(ui, "Select target", ButtonStyle::Primary, enabled).clicked() {
@@ -1713,7 +1801,10 @@ impl App {
                     _ => format!("{} drives", devices.len()),
                 };
                 ui.label(egui::RichText::new(label).color(palette::TEXT_ON_DARK));
-                if ui.link(egui::RichText::new("Change").color(palette::LINK)).clicked() {
+                if ui
+                    .link(egui::RichText::new("Change").color(palette::LINK))
+                    .clicked()
+                {
                     self.modal = Modal::DrivePicker {
                         pending: self.selected_drives.clone(),
                         purpose: DrivePickerPurpose::FlashTarget,
@@ -1725,7 +1816,9 @@ impl App {
                     .filter_map(|device| self.assessed.iter().find(|d| d.drive.device == *device))
                     .map(|d| d.drive.size)
                     .sum();
-                ui.label(egui::RichText::new(crate::fmt::bytes(total)).color(palette::TEXT_ON_DARK_WEAK));
+                ui.label(
+                    egui::RichText::new(crate::fmt::bytes(total)).color(palette::TEXT_ON_DARK_WEAK),
+                );
             }
         });
     }
@@ -1742,35 +1835,38 @@ impl App {
             self.render_running_split(ui);
             return;
         }
-        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| match &self.phase {
-            Phase::Idle => {
-                let ready = self.image.is_some() && !self.selected_drives.is_empty();
-                if step_button(ui, "Flash!", ButtonStyle::Primary, ready).clicked() {
-                    self.start_flash();
+        ui.with_layout(
+            egui::Layout::top_down(egui::Align::Center),
+            |ui| match &self.phase {
+                Phase::Idle => {
+                    let ready = self.image.is_some() && !self.selected_drives.is_empty();
+                    if step_button(ui, "Flash!", ButtonStyle::Primary, ready).clicked() {
+                        self.start_flash();
+                    }
                 }
-            }
-            Phase::Authorising => {
-                // An empty progress bar here would look like a hang: the
-                // pkexec/UAC dialog can't be interrupted from this window
-                // anyway (it owns its own, separate prompt), so this is
-                // purely "something is happening," not a cancellable wait.
-                ui.label(
-                    egui::RichText::new("Waiting for administrator approval…")
-                        .color(palette::TEXT_ON_DARK),
-                );
-                ui.add(egui::widgets::Spinner::new());
-            }
-            Phase::Running { .. } => unreachable!("handled above, before this centered layout"),
-            // `ui()` never reaches `steps_row`/`flash_column` while the
-            // phase is `Done`/`Failed` — it renders `finish_screen`'s own
-            // two-pane layout instead (see `ui()`'s doc comment on that
-            // branch). These arms stay only so the match is exhaustive; a
-            // no-op rather than `unreachable!()`, since a panic on the
-            // render path would kill the whole window, and this file is
-            // being edited in parallel elsewhere (`ui()`/`steps_row`) where
-            // a merge could plausibly route a frame through here anyway.
-            Phase::Done { .. } | Phase::Failed(_) => {}
-        });
+                Phase::Authorising => {
+                    // An empty progress bar here would look like a hang: the
+                    // pkexec/UAC dialog can't be interrupted from this window
+                    // anyway (it owns its own, separate prompt), so this is
+                    // purely "something is happening," not a cancellable wait.
+                    ui.label(
+                        egui::RichText::new("Waiting for administrator approval…")
+                            .color(palette::TEXT_ON_DARK),
+                    );
+                    ui.add(egui::widgets::Spinner::new());
+                }
+                Phase::Running { .. } => unreachable!("handled above, before this centered layout"),
+                // `ui()` never reaches `steps_row`/`flash_column` while the
+                // phase is `Done`/`Failed` — it renders `finish_screen`'s own
+                // two-pane layout instead (see `ui()`'s doc comment on that
+                // branch). These arms stay only so the match is exhaustive; a
+                // no-op rather than `unreachable!()`, since a panic on the
+                // render path would kill the whole window, and this file is
+                // being edited in parallel elsewhere (`ui()`/`steps_row`) where
+                // a merge could plausibly route a frame through here anyway.
+                Phase::Done { .. } | Phase::Failed(_) => {}
+            },
+        );
     }
 
     /// Real Etcher's split view during a flash (`MainPage.tsx`'s
@@ -1891,7 +1987,12 @@ impl App {
         let (icon_rect, flash_another_rect) = ui
             .scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
                 egui::Frame::new()
-                    .inner_margin(egui::Margin { left: 35, right: 12, top: 20, bottom: 12 })
+                    .inner_margin(egui::Margin {
+                        left: 35,
+                        right: 12,
+                        top: 20,
+                        bottom: 12,
+                    })
                     .show(ui, |ui| self.finish_left_pane(ui))
                     .inner
             })
@@ -1926,8 +2027,12 @@ impl App {
         let avail = ui.available_rect_before_wrap();
         let probe_rect =
             egui::Rect::from_min_size(avail.min, egui::vec2(avail.width(), f32::INFINITY));
-        let mut probe_ui =
-            ui.new_child(egui::UiBuilder::new().max_rect(probe_rect).invisible().sizing_pass());
+        let mut probe_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(probe_rect)
+                .invisible()
+                .sizing_pass(),
+        );
         let (_, probe_content_rect) = self.finish_left_pane_content(&mut probe_ui);
         let content_h = probe_content_rect.height();
         let top_pad = ((avail.height() - content_h) / 2.0).max(0.0);
@@ -1965,15 +2070,18 @@ impl App {
         // only the one message. It reuses the same icon/title shape
         // (`allFailed` → the gray X, "Flash Failed.") with the message
         // standing in for the dot-and-count stats row.
-        let (successful, failed, speed_mb_s, fatal): (usize, usize, Option<f64>, Option<&str>) = match &self.phase {
-            Phase::Done { successful, failed, speed_mb_s } => {
-                (successful.len(), failed.len(), *speed_mb_s, None)
-            }
-            Phase::Failed(message) => (0, 0, None, Some(message.as_str())),
-            // `finish_screen` only runs for Done/Failed; these rects are
-            // never read in that case.
-            _ => return (egui::Rect::NOTHING, egui::Rect::NOTHING),
-        };
+        let (successful, failed, speed_mb_s, fatal): (usize, usize, Option<f64>, Option<&str>) =
+            match &self.phase {
+                Phase::Done {
+                    successful,
+                    failed,
+                    speed_mb_s,
+                } => (successful.len(), failed.len(), *speed_mb_s, None),
+                Phase::Failed(message) => (0, 0, None, Some(message.as_str())),
+                // `finish_screen` only runs for Done/Failed; these rects are
+                // never read in that case.
+                _ => return (egui::Rect::NOTHING, egui::Rect::NOTHING),
+            };
         // `allFailed` in `flash-results.tsx`: zero successes (and, there,
         // "validation wasn't skipped" — Etcher has no validation-skip
         // concept in this event, so it's left out of the condition).
@@ -1998,48 +2106,54 @@ impl App {
         // this function's own doc comment).
         let icon_rect = ui
             .with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-            // Reserved height: the bolt's own 40px, plus however far the
-            // badge (28px, shifted up 25px) extends past the bolt's bottom
-            // edge — 28 - 25 = 3px — so 43px total, not the bolt's height
-            // alone.
-            let (bolt_rect, _) =
-                ui.allocate_exact_size(bolt_size + egui::vec2(0.0, 3.0), egui::Sense::hover());
-            let bolt_center = egui::pos2(bolt_rect.center().x, bolt_rect.top() + bolt_size.y / 2.0);
-            // Same asset/sizing as `steps_row`'s own bolt icon (`icon_bolt`),
-            // just muted (disabled) instead of white/dimmed-by-progress.
-            icon_bolt(ui, bolt_center, palette::TEXT_ON_DARK_DISABLED);
-            // `DoneIcon`'s own 28px box, `marginTop: -25px; marginLeft: 13px`,
-            // `fill` always a literal hex (`#1ac135`/`#c6c8c9`), never a
-            // `theme.ts` token — called out here since every other color in
-            // this file cites one. Without the margins, the badge would sit
-            // directly below the bolt, centered under it (both are ~27-28px
-            // wide, so their default centerlines already roughly coincide):
-            // - `marginTop: -25px` moves the badge's own center up by 25px,
-            //   then its own half-height (14px) down again — net
-            //   `bolt_bottom - 25 + 14` below the bolt's center;
-            // - `marginLeft: 13px`, under `align-items: center`, shifts the
-            //   badge's *margin box*, so its actual center moves right by only
-            //   half that (6.5px), not the full 13 — confirmed against the
-            //   reference screenshot, where the overlap reads as ~13px at the
-            //   screenshot's 2x scale (6.5 logical px).
-            let badge_center =
-                bolt_center + egui::vec2(6.5, bolt_size.y / 2.0 - 25.0 + 14.0);
-            // Icon shape: X only when *every* destination failed. Color: gray
-            // whenever any did (`any_failed`, source line 163) — a green check
-            // is reserved for a clean sweep, not just "not all failed".
-            let badge_source = if all_failed {
-                egui::include_image!("../../assets/gui/fontawesome/circle-xmark.svg")
-            } else {
-                egui::include_image!("../../assets/gui/fontawesome/circle-check.svg")
-            };
-            let badge_color = if any_failed {
-                egui::Color32::from_rgb(0xc6, 0xc8, 0xc9)
-            } else {
-                egui::Color32::from_rgb(0x1a, 0xc1, 0x35)
-            };
-            draw_step_icon(ui, badge_source, badge_center, egui::vec2(28.0, 28.0), badge_color);
-            bolt_rect
-        })
+                // Reserved height: the bolt's own 40px, plus however far the
+                // badge (28px, shifted up 25px) extends past the bolt's bottom
+                // edge — 28 - 25 = 3px — so 43px total, not the bolt's height
+                // alone.
+                let (bolt_rect, _) =
+                    ui.allocate_exact_size(bolt_size + egui::vec2(0.0, 3.0), egui::Sense::hover());
+                let bolt_center =
+                    egui::pos2(bolt_rect.center().x, bolt_rect.top() + bolt_size.y / 2.0);
+                // Same asset/sizing as `steps_row`'s own bolt icon (`icon_bolt`),
+                // just muted (disabled) instead of white/dimmed-by-progress.
+                icon_bolt(ui, bolt_center, palette::TEXT_ON_DARK_DISABLED);
+                // `DoneIcon`'s own 28px box, `marginTop: -25px; marginLeft: 13px`,
+                // `fill` always a literal hex (`#1ac135`/`#c6c8c9`), never a
+                // `theme.ts` token — called out here since every other color in
+                // this file cites one. Without the margins, the badge would sit
+                // directly below the bolt, centered under it (both are ~27-28px
+                // wide, so their default centerlines already roughly coincide):
+                // - `marginTop: -25px` moves the badge's own center up by 25px,
+                //   then its own half-height (14px) down again — net
+                //   `bolt_bottom - 25 + 14` below the bolt's center;
+                // - `marginLeft: 13px`, under `align-items: center`, shifts the
+                //   badge's *margin box*, so its actual center moves right by only
+                //   half that (6.5px), not the full 13 — confirmed against the
+                //   reference screenshot, where the overlap reads as ~13px at the
+                //   screenshot's 2x scale (6.5 logical px).
+                let badge_center = bolt_center + egui::vec2(6.5, bolt_size.y / 2.0 - 25.0 + 14.0);
+                // Icon shape: X only when *every* destination failed. Color: gray
+                // whenever any did (`any_failed`, source line 163) — a green check
+                // is reserved for a clean sweep, not just "not all failed".
+                let badge_source = if all_failed {
+                    egui::include_image!("../../assets/gui/fontawesome/circle-xmark.svg")
+                } else {
+                    egui::include_image!("../../assets/gui/fontawesome/circle-check.svg")
+                };
+                let badge_color = if any_failed {
+                    egui::Color32::from_rgb(0xc6, 0xc8, 0xc9)
+                } else {
+                    egui::Color32::from_rgb(0x1a, 0xc1, 0x35)
+                };
+                draw_step_icon(
+                    ui,
+                    badge_source,
+                    badge_center,
+                    egui::vec2(28.0, 28.0),
+                    badge_color,
+                );
+                bolt_rect
+            })
             .inner;
 
         if let Some(image) = &self.image {
@@ -2103,7 +2217,9 @@ impl App {
                     // `stat_dot` already adds its own 10px gap after the
                     // dot (`Txt ml="10px"`) — no extra space needed here.
                     stat_dot(ui, egui::Color32::from_rgb(0x1a, 0xc1, 0x35));
-                    ui.label(egui::RichText::new(successful.to_string()).color(egui::Color32::WHITE));
+                    ui.label(
+                        egui::RichText::new(successful.to_string()).color(egui::Color32::WHITE),
+                    );
                     ui.add_space(10.0); // `Txt ml="10px"` between the count and its label
                     // `message.flashSucceed_one`/`_other` in `en.ts`.
                     ui.label(
@@ -2127,8 +2243,12 @@ impl App {
                     // error-detail modal — out of scope here, so this just
                     // shows the count.
                     ui.label(
-                        egui::RichText::new(if failed == 1 { "Failed target" } else { "Failed targets" })
-                            .color(palette::TEXT_ON_DARK),
+                        egui::RichText::new(if failed == 1 {
+                            "Failed target"
+                        } else {
+                            "Failed targets"
+                        })
+                        .color(palette::TEXT_ON_DARK),
                     );
                 });
             }
@@ -2138,7 +2258,9 @@ impl App {
                     None => "Effective speed: — MB/s".to_string(),
                 };
                 ui.label(
-                    egui::RichText::new(speed_label).size(10.0).color(palette::TEXT_ON_DARK),
+                    egui::RichText::new(speed_label)
+                        .size(10.0)
+                        .color(palette::TEXT_ON_DARK),
                 );
             }
         }
@@ -2171,7 +2293,14 @@ impl App {
     /// `ChevronDownSvg` toggle link). Unlike Etcher's, no Recent section —
     /// that needs a persistence mechanism Etcher doesn't have yet.
     fn render_url_entry(&mut self, ctx: &egui::Context) {
-        let Modal::UrlEntry { text, error, auth_expanded, username, password } = &self.modal else {
+        let Modal::UrlEntry {
+            text,
+            error,
+            auth_expanded,
+            username,
+            password,
+        } = &self.modal
+        else {
             return;
         };
         let mut text = text.clone();
@@ -2188,11 +2317,18 @@ impl App {
             .resizable(false)
             .fixed_size(modal_size(ctx))
             .frame(modal_frame())
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, modal_top_offset()))
+            .anchor(
+                egui::Align2::CENTER_TOP,
+                egui::vec2(0.0, modal_top_offset()),
+            )
             .show(ctx, |ui| {
                 apply_modal_visuals(ui);
                 hold_modal_size(ui);
-                ui.label(egui::RichText::new("Use Image URL").size(24.0).color(palette::TEXT_ON_LIGHT));
+                ui.label(
+                    egui::RichText::new("Use Image URL")
+                        .size(24.0)
+                        .color(palette::TEXT_ON_LIGHT),
+                );
                 ui.add_space(12.0);
                 let response =
                     ui.add(egui::TextEdit::singleline(&mut text).hint_text("Enter a valid URL"));
@@ -2219,7 +2355,11 @@ impl App {
                 // reason `icon_step_button` does: an inner `ui.label` is
                 // selectable by default and can otherwise steal the click
                 // before it reaches a wrapping `interact`.
-                let icon = if auth_expanded { Icon::ChevronDown } else { Icon::ChevronRight };
+                let icon = if auth_expanded {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                };
                 // `ChevronRightSvg height="1em"` at the link's own 14px
                 // `fontSize` — same glyph height `icon_step_button` uses.
                 let icon_height = 14.0;
@@ -2231,15 +2371,29 @@ impl App {
                     font_id,
                     egui::Color32::PLACEHOLDER,
                 );
-                let row_size = egui::vec2(icon_size.x + gap + galley.size().x, icon_height.max(galley.size().y));
+                let row_size = egui::vec2(
+                    icon_size.x + gap + galley.size().x,
+                    icon_height.max(galley.size().y),
+                );
                 let (row_rect, toggle) = ui.allocate_exact_size(row_size, egui::Sense::click());
                 let toggle = toggle.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if ui.is_rect_visible(row_rect) {
-                    let text_color = if toggle.hovered() { palette::LINK_HOVER } else { palette::LINK };
-                    let icon_rect =
-                        egui::Rect::from_center_size(egui::pos2(row_rect.left() + icon_size.x / 2.0, row_rect.center().y), icon_size);
-                    egui::Image::new(icon.source()).tint(text_color).paint_at(ui, icon_rect);
-                    let text_pos = egui::pos2(row_rect.left() + icon_size.x + gap, row_rect.center().y - galley.size().y / 2.0);
+                    let text_color = if toggle.hovered() {
+                        palette::LINK_HOVER
+                    } else {
+                        palette::LINK
+                    };
+                    let icon_rect = egui::Rect::from_center_size(
+                        egui::pos2(row_rect.left() + icon_size.x / 2.0, row_rect.center().y),
+                        icon_size,
+                    );
+                    egui::Image::new(icon.source())
+                        .tint(text_color)
+                        .paint_at(ui, icon_rect);
+                    let text_pos = egui::pos2(
+                        row_rect.left() + icon_size.x + gap,
+                        row_rect.center().y - galley.size().y / 2.0,
+                    );
                     ui.painter().galley(text_pos, galley, text_color);
                 }
                 if toggle.clicked() {
@@ -2252,7 +2406,11 @@ impl App {
                 if auth_expanded {
                     ui.add(egui::TextEdit::singleline(&mut username).hint_text("Enter username"));
                     ui.add_space(15.0);
-                    ui.add(egui::TextEdit::singleline(&mut password).hint_text("Enter password").password(true));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut password)
+                            .hint_text("Enter password")
+                            .password(true),
+                    );
                 }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -2290,7 +2448,13 @@ impl App {
                 Err(e) => error = Some(e.message),
             }
         }
-        self.modal = Modal::UrlEntry { text, error, auth_expanded, username, password };
+        self.modal = Modal::UrlEntry {
+            text,
+            error,
+            auth_expanded,
+            username,
+            password,
+        };
     }
 
     /// Etcher's own separate "Select target" screen: a checkbox table, not
@@ -2300,7 +2464,12 @@ impl App {
     /// warning-triangle condition and the hidden-drives link all mirror that
     /// file line for line (cited at each spot below).
     fn render_drive_picker(&mut self, ctx: &egui::Context) {
-        let Modal::DrivePicker { pending, purpose, file } = &self.modal else {
+        let Modal::DrivePicker {
+            pending,
+            purpose,
+            file,
+        } = &self.modal
+        else {
             return;
         };
         let mut pending = pending.clone();
@@ -2319,12 +2488,18 @@ impl App {
         // `clone_candidates` — and, for a destination, excludes whatever
         // was just picked as the source.
         let (assessed, multi_select, title, empty_label) = match &purpose {
-            DrivePickerPurpose::FlashTarget => {
-                (self.assessed.clone(), true, "Select target", "Plug a target drive")
-            }
-            DrivePickerPurpose::CloneSource => {
-                (self.clone_candidates(None), false, "Select source", "Plug a drive to clone from")
-            }
+            DrivePickerPurpose::FlashTarget => (
+                self.assessed.clone(),
+                true,
+                "Select target",
+                "Plug a target drive",
+            ),
+            DrivePickerPurpose::CloneSource => (
+                self.clone_candidates(None),
+                false,
+                "Select source",
+                "Plug a drive to clone from",
+            ),
             DrivePickerPurpose::CloneDestination { source } => (
                 self.clone_candidates(Some(source)),
                 false,
@@ -2874,7 +3049,8 @@ impl App {
                     if let Some(path) = file {
                         self.begin_clone_confirm(source, CloneDestinationKind::File(path));
                     } else if let Some(device) = pending.into_iter().next()
-                        && let Some(dest) = assessed.iter().find(|d| d.drive.device == device).cloned()
+                        && let Some(dest) =
+                            assessed.iter().find(|d| d.drive.device == device).cloned()
                     {
                         self.begin_clone_confirm(source, CloneDestinationKind::Drive(dest));
                     }
@@ -2883,7 +3059,11 @@ impl App {
         } else if cancel {
             self.modal = Modal::None;
         } else {
-            self.modal = Modal::DrivePicker { pending, purpose, file };
+            self.modal = Modal::DrivePicker {
+                pending,
+                purpose,
+                file,
+            };
         }
     }
 
@@ -3117,7 +3297,11 @@ fn grid_cell_fixed(
         // unique on its own (the drive's device path, or the column name
         // for the one header row), so there's nothing to gain from mixing
         // in a non-unique base id, only risk.
-        ui.interact(ui.max_rect(), ui.make_persistent_id(id_salt), egui::Sense::click())
+        ui.interact(
+            ui.max_rect(),
+            ui.make_persistent_id(id_salt),
+            egui::Sense::click(),
+        )
     })
     .inner
 }
@@ -3165,13 +3349,18 @@ fn tri_state_checkbox(ui: &mut egui::Ui, state: TriState) -> egui::Response {
                 let a = rect.center() + egui::vec2(-size * 0.28, 0.0);
                 let b = rect.center() + egui::vec2(-size * 0.06, size * 0.2);
                 let c = rect.center() + egui::vec2(size * 0.3, -size * 0.22);
-                ui.painter().line_segment([a, b], egui::Stroke::new(2.0, DRIVE_TABLE_TEXT));
-                ui.painter().line_segment([b, c], egui::Stroke::new(2.0, DRIVE_TABLE_TEXT));
+                ui.painter()
+                    .line_segment([a, b], egui::Stroke::new(2.0, DRIVE_TABLE_TEXT));
+                ui.painter()
+                    .line_segment([b, c], egui::Stroke::new(2.0, DRIVE_TABLE_TEXT));
             }
             TriState::Indeterminate => {
                 let half = size * 0.28;
                 ui.painter().line_segment(
-                    [rect.center() + egui::vec2(-half, 0.0), rect.center() + egui::vec2(half, 0.0)],
+                    [
+                        rect.center() + egui::vec2(-half, 0.0),
+                        rect.center() + egui::vec2(half, 0.0),
+                    ],
                     egui::Stroke::new(2.0, DRIVE_TABLE_TEXT),
                 );
             }
@@ -3205,15 +3394,25 @@ fn drive_checkbox(ui: &mut egui::Ui, checked: bool, selectable: bool) {
         info
     });
     if ui.is_rect_visible(rect) {
-        let border_color =
-            if selectable { DRIVE_TABLE_TEXT } else { egui::Color32::from_gray(0xc8) };
-        ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.5, border_color), egui::StrokeKind::Inside);
+        let border_color = if selectable {
+            DRIVE_TABLE_TEXT
+        } else {
+            egui::Color32::from_gray(0xc8)
+        };
+        ui.painter().rect_stroke(
+            rect,
+            2.0,
+            egui::Stroke::new(1.5, border_color),
+            egui::StrokeKind::Inside,
+        );
         if checked {
             let a = rect.center() + egui::vec2(-size * 0.28, 0.0);
             let b = rect.center() + egui::vec2(-size * 0.06, size * 0.2);
             let c = rect.center() + egui::vec2(size * 0.3, -size * 0.22);
-            ui.painter().line_segment([a, b], egui::Stroke::new(2.0, border_color));
-            ui.painter().line_segment([b, c], egui::Stroke::new(2.0, border_color));
+            ui.painter()
+                .line_segment([a, b], egui::Stroke::new(2.0, border_color));
+            ui.painter()
+                .line_segment([b, c], egui::Stroke::new(2.0, border_color));
         }
     }
 }
@@ -3228,18 +3427,22 @@ fn drive_checkbox(ui: &mut egui::Ui, checked: bool, selectable: bool) {
 /// real one by severity) rather than a traced value.
 fn badge_colors(status: Status) -> (egui::Color32, egui::Color32) {
     match status {
-        Status::SystemDrive | Status::TooSmall => {
-            (egui::Color32::from_rgb(0xfb, 0xdb, 0xd9), egui::Color32::from_rgb(0xc0, 0x39, 0x2b))
-        }
-        Status::SourceDrive => {
-            (egui::Color32::from_rgb(0xd7, 0xef, 0xfc), egui::Color32::from_rgb(0x1e, 0x6f, 0xa8))
-        }
-        Status::Locked => {
-            (egui::Color32::from_rgb(0xfb, 0xef, 0xcb), egui::Color32::from_rgb(0x8a, 0x6d, 0x1f))
-        }
-        Status::LargeDrive | Status::SizeNotRecommended => {
-            (egui::Color32::from_rgb(0xfb, 0xef, 0xcb), egui::Color32::from_rgb(0x8a, 0x6d, 0x1f))
-        }
+        Status::SystemDrive | Status::TooSmall => (
+            egui::Color32::from_rgb(0xfb, 0xdb, 0xd9),
+            egui::Color32::from_rgb(0xc0, 0x39, 0x2b),
+        ),
+        Status::SourceDrive => (
+            egui::Color32::from_rgb(0xd7, 0xef, 0xfc),
+            egui::Color32::from_rgb(0x1e, 0x6f, 0xa8),
+        ),
+        Status::Locked => (
+            egui::Color32::from_rgb(0xfb, 0xef, 0xcb),
+            egui::Color32::from_rgb(0x8a, 0x6d, 0x1f),
+        ),
+        Status::LargeDrive | Status::SizeNotRecommended => (
+            egui::Color32::from_rgb(0xfb, 0xef, 0xcb),
+            egui::Color32::from_rgb(0x8a, 0x6d, 0x1f),
+        ),
     }
 }
 
@@ -3250,12 +3453,15 @@ fn badge_colors(status: Status) -> (egui::Color32, egui::Color32) {
 fn draw_badge(ui: &mut egui::Ui, status: Status, label: &str) {
     let (bg, text_color) = badge_colors(status);
     let font_id = egui::FontId::new(12.0, egui::FontFamily::Proportional);
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font_id, text_color);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font_id, text_color);
     let size = galley.size() + egui::vec2(16.0, 8.0);
     let (rect, _response) = ui.allocate_exact_size(size, egui::Sense::hover());
     if ui.is_rect_visible(rect) {
         ui.painter().rect_filled(rect, size.y / 2.0, bg);
-        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, text_color);
+        ui.painter()
+            .galley(rect.center() - galley.size() / 2.0, galley, text_color);
     }
     ui.add_space(4.0);
 }
@@ -3328,7 +3534,8 @@ fn progress_bar(ui: &mut egui::Ui, fraction: f32) {
     let min_w = (2.0_f32 * 14.0).min(rect.height());
     let fill_w = (rect.width() * fraction).max(min_w).min(rect.width());
     let fill_rect = egui::Rect::from_min_size(rect.min, egui::vec2(fill_w, rect.height()));
-    ui.painter().rect_filled(fill_rect, 14.0, palette::PROGRESS_FILL);
+    ui.painter()
+        .rect_filled(fill_rect, 14.0, palette::PROGRESS_FILL);
 }
 
 /// A subtle shadow between the two panes of the running/finish split
@@ -3381,7 +3588,12 @@ fn render_left_pane(
     failed: &[String],
 ) -> (bool, egui::Rect) {
     egui::Frame::new()
-        .inner_margin(egui::Margin { left: 35, right: 12, top: 20, bottom: 12 })
+        .inner_margin(egui::Margin {
+            left: 35,
+            right: 12,
+            top: 20,
+            bottom: 12,
+        })
         .show(ui, |ui| {
             // The content's height varies (whether there's an image and/or
             // a drive line, speed/ETA, a failed count), so it can't be
@@ -3392,8 +3604,12 @@ fn render_left_pane(
             let avail = ui.available_rect_before_wrap();
             let probe_rect =
                 egui::Rect::from_min_size(avail.min, egui::vec2(avail.width(), f32::INFINITY));
-            let mut probe_ui = ui
-                .new_child(egui::UiBuilder::new().max_rect(probe_rect).invisible().sizing_pass());
+            let mut probe_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(probe_rect)
+                    .invisible()
+                    .sizing_pass(),
+            );
             let (_, probe_rect) =
                 left_pane_content(&mut probe_ui, image, drive_label, progress, failed);
             let content_h = probe_rect.height();
@@ -3457,7 +3673,8 @@ fn left_pane_content(
                 if let Some(size) = image.metadata.size {
                     ui.add_space(9.0);
                     ui.label(
-                        egui::RichText::new(crate::fmt::bytes(size)).color(palette::TEXT_ON_DARK_WEAK),
+                        egui::RichText::new(crate::fmt::bytes(size))
+                            .color(palette::TEXT_ON_DARK_WEAK),
                     );
                 }
             });
@@ -3471,8 +3688,11 @@ fn left_pane_content(
                         .fit_to_exact_size(egui::vec2(21.0, 21.0)),
                 );
                 ui.add_space(9.0);
-                ui.label(egui::RichText::new(middle_ellipsis(drive_label, 16)).color(palette::TEXT_ON_DARK))
-                    .on_hover_text(drive_label);
+                ui.label(
+                    egui::RichText::new(middle_ellipsis(drive_label, 16))
+                        .color(palette::TEXT_ON_DARK),
+                )
+                .on_hover_text(drive_label);
             });
         }
 
@@ -3489,9 +3709,12 @@ fn left_pane_content(
         // pink, *not* the caption's own cream color (confirmed in
         // `progress-button.tsx`: the position `Txt` is a sibling with
         // its own color, not styled like the status text next to it).
-        let show_position =
-            progress.as_ref().is_some_and(|p| p.phase != etcher_core::FlashPhase::Finished);
-        let verifying = progress.as_ref().is_some_and(|p| p.phase == etcher_core::FlashPhase::Verifying);
+        let show_position = progress
+            .as_ref()
+            .is_some_and(|p| p.phase != etcher_core::FlashPhase::Finished);
+        let verifying = progress
+            .as_ref()
+            .is_some_and(|p| p.phase == etcher_core::FlashPhase::Verifying);
 
         // One centered row for status + percentage + the Cancel/Skip link,
         // instead of real Etcher's space-between layout (`egui::Sides`,
@@ -3515,7 +3738,10 @@ fn left_pane_content(
             }
             ui.add_space(12.0);
             let label = if verifying { "Skip" } else { "Cancel" };
-            if ui.link(egui::RichText::new(label).color(palette::LINK)).clicked() {
+            if ui
+                .link(egui::RichText::new(label).color(palette::LINK))
+                .clicked()
+            {
                 cancel_clicked = true;
             }
         });
@@ -3614,77 +3840,85 @@ fn efp_panel(
         .inner_margin(egui::Margin::symmetric(40, 0))
         .show(ui, |ui| {
             ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-            ui.add_space(70.0);
+                ui.add_space(70.0);
 
-            // The grid's own natural width (its two columns plus the gap
-            // between them) is narrower than the pane, and `Grid::show`
-            // always starts at the current cursor's left edge regardless
-            // of this `Ui`'s centered alignment — so left to itself it sat
-            // flush against the panel's inner margin instead of centered
-            // under the heading/paragraph below it. Per the user's direct
-            // instruction (2026-12-09), measure its real width with the
-            // same invisible-sizing-pass idiom `align_cta_top` uses further
-            // down, then indent by half the leftover space so the table
-            // reads as centered with the rest of the panel's text.
-            let probe_rect = egui::Rect::from_min_size(
-                ui.cursor().left_top(),
-                egui::vec2(ui.available_width(), f32::INFINITY),
-            );
-            let mut probe_ui = ui
-                .new_child(egui::UiBuilder::new().max_rect(probe_rect).invisible().sizing_pass());
-            efp_task_solution_grid(&mut probe_ui, flash_done);
-            let grid_w = probe_ui.min_rect().width();
-            let pad = ((ui.available_width() - grid_w) / 2.0).max(0.0);
-            ui.horizontal(|ui| {
-                ui.add_space(pad);
-                efp_task_solution_grid(ui, flash_done);
-            });
-
-            if let Some(target_top) = align_cta_top {
-                // A manual text-height estimate (the first attempt at this
-                // fix) put the button well below target; switching to a
-                // real `scope_builder` measuring pass (the second attempt)
-                // made it *worse* — overshooting even further, confirmed
-                // from a second screenshot (2026-12-09). Root cause, found
-                // by reading `Ui::scope_dyn`'s own source rather than
-                // guessing again: `scope_builder` *always* advances the
-                // parent's cursor by the child's measured rect afterward
-                // (`self.advance_cursor_after_rect(child_ui.min_rect())`),
-                // even for an `invisible` child — so that "measuring" pass
-                // was *also* consuming real vertical space on `ui` itself,
-                // on top of the `add_space(gap)` that followed. `new_child`
-                // is the lower-level call `scope_builder` itself is built
-                // on; it does the same real layout/wrapping, but leaves it
-                // up to the caller whether to advance the parent's cursor
-                // — which this never wants to for a pure measurement.
+                // The grid's own natural width (its two columns plus the gap
+                // between them) is narrower than the pane, and `Grid::show`
+                // always starts at the current cursor's left edge regardless
+                // of this `Ui`'s centered alignment — so left to itself it sat
+                // flush against the panel's inner margin instead of centered
+                // under the heading/paragraph below it. Per the user's direct
+                // instruction (2026-12-09), measure its real width with the
+                // same invisible-sizing-pass idiom `align_cta_top` uses further
+                // down, then indent by half the leftover space so the table
+                // reads as centered with the rest of the panel's text.
                 let probe_rect = egui::Rect::from_min_size(
                     ui.cursor().left_top(),
                     egui::vec2(ui.available_width(), f32::INFINITY),
                 );
-                let mut probe_ui =
-                    ui.new_child(egui::UiBuilder::new().max_rect(probe_rect).invisible().sizing_pass());
-                efp_cta_block(&mut probe_ui, content);
-                let block_h = probe_ui.min_rect().height();
-                // Floored at the same 48px the unaligned (`None`) case
-                // uses below, not 0: measured directly with this test's
-                // own harness (2026-12-09), a short enough left pane (a
-                // single successful target, no failures) can leave less
-                // room above its own button than this block's fixed
-                // content (the table plus the heading/paragraph) actually
-                // needs — the two panes' content lengths are independent,
-                // so perfect alignment isn't always geometrically
-                // possible. Falling back to the normal default spacing
-                // instead of letting the computed gap go to 0 (flush
-                // against the table) keeps that case looking merely
-                // unaligned, not visibly broken.
-                let gap = (target_top - block_h - ui.cursor().top()).max(48.0);
-                ui.add_space(gap);
-            } else {
-                ui.add_space(48.0);
-            }
-            efp_cta_block(ui, content)
-        })
-        .inner
+                let mut probe_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(probe_rect)
+                        .invisible()
+                        .sizing_pass(),
+                );
+                efp_task_solution_grid(&mut probe_ui, flash_done);
+                let grid_w = probe_ui.min_rect().width();
+                let pad = ((ui.available_width() - grid_w) / 2.0).max(0.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    efp_task_solution_grid(ui, flash_done);
+                });
+
+                if let Some(target_top) = align_cta_top {
+                    // A manual text-height estimate (the first attempt at this
+                    // fix) put the button well below target; switching to a
+                    // real `scope_builder` measuring pass (the second attempt)
+                    // made it *worse* — overshooting even further, confirmed
+                    // from a second screenshot (2026-12-09). Root cause, found
+                    // by reading `Ui::scope_dyn`'s own source rather than
+                    // guessing again: `scope_builder` *always* advances the
+                    // parent's cursor by the child's measured rect afterward
+                    // (`self.advance_cursor_after_rect(child_ui.min_rect())`),
+                    // even for an `invisible` child — so that "measuring" pass
+                    // was *also* consuming real vertical space on `ui` itself,
+                    // on top of the `add_space(gap)` that followed. `new_child`
+                    // is the lower-level call `scope_builder` itself is built
+                    // on; it does the same real layout/wrapping, but leaves it
+                    // up to the caller whether to advance the parent's cursor
+                    // — which this never wants to for a pure measurement.
+                    let probe_rect = egui::Rect::from_min_size(
+                        ui.cursor().left_top(),
+                        egui::vec2(ui.available_width(), f32::INFINITY),
+                    );
+                    let mut probe_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(probe_rect)
+                            .invisible()
+                            .sizing_pass(),
+                    );
+                    efp_cta_block(&mut probe_ui, content);
+                    let block_h = probe_ui.min_rect().height();
+                    // Floored at the same 48px the unaligned (`None`) case
+                    // uses below, not 0: measured directly with this test's
+                    // own harness (2026-12-09), a short enough left pane (a
+                    // single successful target, no failures) can leave less
+                    // room above its own button than this block's fixed
+                    // content (the table plus the heading/paragraph) actually
+                    // needs — the two panes' content lengths are independent,
+                    // so perfect alignment isn't always geometrically
+                    // possible. Falling back to the normal default spacing
+                    // instead of letting the computed gap go to 0 (flush
+                    // against the table) keeps that case looking merely
+                    // unaligned, not visibly broken.
+                    let gap = (target_top - block_h - ui.cursor().top()).max(48.0);
+                    ui.add_space(gap);
+                } else {
+                    ui.add_space(48.0);
+                }
+                efp_cta_block(ui, content)
+            })
+            .inner
         })
         .inner
 }
@@ -3739,10 +3973,16 @@ fn efp_task_solution_grid(ui: &mut egui::Ui, flash_done: bool) {
                     let a = rect.center() + egui::vec2(-4.0, 0.0);
                     let b = rect.center() + egui::vec2(-1.0, 3.0);
                     let c = rect.center() + egui::vec2(4.5, -3.5);
-                    ui.painter().line_segment([a, b], egui::Stroke::new(1.5, palette::SUCCESS));
-                    ui.painter().line_segment([b, c], egui::Stroke::new(1.5, palette::SUCCESS));
+                    ui.painter()
+                        .line_segment([a, b], egui::Stroke::new(1.5, palette::SUCCESS));
+                    ui.painter()
+                        .line_segment([b, c], egui::Stroke::new(1.5, palette::SUCCESS));
                 } else {
-                    ui.add(egui::widgets::Spinner::new().size(14.0).color(palette::LINK));
+                    ui.add(
+                        egui::widgets::Spinner::new()
+                            .size(14.0)
+                            .color(palette::LINK),
+                    );
                 }
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new("Flash device").color(palette::TEXT_ON_DARK));
@@ -3758,7 +3998,8 @@ fn efp_task_solution_grid(ui: &mut egui::Ui, flash_done: bool) {
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
                 ui.painter().rect_stroke(
                     rect,
                     2.0,
@@ -3766,7 +4007,9 @@ fn efp_task_solution_grid(ui: &mut egui::Ui, flash_done: bool) {
                     egui::StrokeKind::Inside,
                 );
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new("Update and manage devices").color(palette::TEXT_ON_DARK));
+                ui.label(
+                    egui::RichText::new("Update and manage devices").color(palette::TEXT_ON_DARK),
+                );
             });
             ui.label(
                 egui::RichText::new("balena")
@@ -3792,7 +4035,11 @@ fn efp_cta_block(ui: &mut egui::Ui, content: &EfpContent) -> egui::Rect {
             .color(palette::TEXT_ON_DARK),
     );
     ui.add_space(14.0);
-    ui.label(egui::RichText::new(content.body).color(palette::TEXT_ON_DARK_WEAK).size(14.0));
+    ui.label(
+        egui::RichText::new(content.body)
+            .color(palette::TEXT_ON_DARK_WEAK)
+            .size(14.0),
+    );
     ui.add_space(20.0);
     // Opens balena.io on click (the user's own call, 2026-12-08) — the
     // real `efp.balena.io` panel's "Find out more" presumably links
@@ -3802,21 +4049,34 @@ fn efp_cta_block(ui: &mut egui::Ui, content: &EfpContent) -> egui::Rect {
     // channel, same mechanism `egui::Hyperlink` uses internally) rather
     // than a direct `webbrowser::open` call.
     let font_id = egui::FontId::new(14.0, button_font_family());
-    let galley = ui.painter().layout_no_wrap(content.cta.to_string(), font_id, palette::TEXT_ON_DARK);
+    let galley =
+        ui.painter()
+            .layout_no_wrap(content.cta.to_string(), font_id, palette::TEXT_ON_DARK);
     let size = galley.size() + egui::vec2(56.0, 28.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     if response.clicked() {
-        ui.ctx().open_url(egui::OpenUrl::same_tab("https://balena.io"));
+        ui.ctx()
+            .open_url(egui::OpenUrl::same_tab("https://balena.io"));
     }
     hand_cursor_if(ui, response.hovered());
     if ui.is_rect_visible(rect) {
         let hovered = response.hovered();
-        let color = if hovered { egui::Color32::WHITE } else { palette::TEXT_ON_DARK };
+        let color = if hovered {
+            egui::Color32::WHITE
+        } else {
+            palette::TEXT_ON_DARK
+        };
         if hovered {
             ui.painter().rect_filled(rect, 2.0, palette::DARK_BG_HOVER);
         }
-        ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0, color), egui::StrokeKind::Inside);
-        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+        ui.painter().rect_stroke(
+            rect,
+            2.0,
+            egui::Stroke::new(1.0, color),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter()
+            .galley(rect.center() - galley.size() / 2.0, galley, color);
     }
     rect
 }
@@ -3856,8 +4116,16 @@ fn style_colors(style: ButtonStyle) -> (egui::Color32, egui::Color32) {
 /// explicit fill "will override any on-hover effects", so building it that
 /// way would need the same manual hover handling anyway.
 fn step_button(ui: &mut egui::Ui, text: &str, style: ButtonStyle, enabled: bool) -> egui::Response {
-    let base_style = if enabled { style } else { ButtonStyle::Disabled };
-    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let base_style = if enabled {
+        style
+    } else {
+        ButtonStyle::Disabled
+    };
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
     let (rect, response) = ui.allocate_exact_size(egui::vec2(199.0, 51.0), sense);
     // Built by hand with `Painter`, not `egui::Button`, so it has no
     // AccessKit node at all unless told — found by `snapshot_tests.rs`'s
@@ -3866,8 +4134,11 @@ fn step_button(ui: &mut egui::Ui, text: &str, style: ButtonStyle, enabled: bool)
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
     let hovered = enabled && response.hovered();
     hand_cursor_if(ui, hovered);
-    let (fill, text_color) =
-        if hovered { (palette::PRIMARY_BG_HOVER, palette::PRIMARY_FG) } else { style_colors(base_style) };
+    let (fill, text_color) = if hovered {
+        (palette::PRIMARY_BG_HOVER, palette::PRIMARY_FG)
+    } else {
+        style_colors(base_style)
+    };
     if ui.is_rect_visible(rect) {
         if fill != egui::Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, 0.0, fill);
@@ -3904,8 +4175,12 @@ impl Icon {
             Icon::File => egui::include_image!("../../assets/gui/fontawesome/file.svg"),
             Icon::Link => egui::include_image!("../../assets/gui/fontawesome/link.svg"),
             Icon::Copy => egui::include_image!("../../assets/gui/fontawesome/copy.svg"),
-            Icon::ChevronRight => egui::include_image!("../../assets/gui/fontawesome/chevron-right.svg"),
-            Icon::ChevronDown => egui::include_image!("../../assets/gui/fontawesome/chevron-down.svg"),
+            Icon::ChevronRight => {
+                egui::include_image!("../../assets/gui/fontawesome/chevron-right.svg")
+            }
+            Icon::ChevronDown => {
+                egui::include_image!("../../assets/gui/fontawesome/chevron-down.svg")
+            }
         }
     }
 
@@ -3934,8 +4209,16 @@ fn icon_step_button(
     style: ButtonStyle,
     enabled: bool,
 ) -> egui::Response {
-    let base_style = if enabled { style } else { ButtonStyle::Disabled };
-    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let base_style = if enabled {
+        style
+    } else {
+        ButtonStyle::Disabled
+    };
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
     let (rect, response) = ui.allocate_exact_size(egui::vec2(199.0, 51.0), sense);
     // See `step_button`'s own comment: same hand-painted button, same fix.
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
@@ -3947,8 +4230,11 @@ fn icon_step_button(
     // whichever one the mouse is actually over.
     let hovered = enabled && response.hovered();
     hand_cursor_if(ui, hovered);
-    let (fill, text_color) =
-        if hovered { (palette::PRIMARY_BG_HOVER, palette::PRIMARY_FG) } else { style_colors(base_style) };
+    let (fill, text_color) = if hovered {
+        (palette::PRIMARY_BG_HOVER, palette::PRIMARY_FG)
+    } else {
+        style_colors(base_style)
+    };
     if ui.is_rect_visible(rect) {
         if fill != egui::Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, 0.0, fill);
@@ -3961,13 +4247,22 @@ fn icon_step_button(
         let font_id = egui::FontId::new(14.0, button_font_family());
         // `StepNameButton`/rendition's own icon+label layout centers its
         // content as a group, not pinned to the button's left edge.
-        let galley = ui.painter().layout_no_wrap(label.to_string(), font_id, text_color);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.to_string(), font_id, text_color);
         let content_w = icon_size.x + gap + galley.size().x;
         let start_x = rect.center().x - content_w / 2.0;
-        let icon_rect =
-            egui::Rect::from_center_size(egui::pos2(start_x + icon_size.x / 2.0, rect.center().y), icon_size);
-        egui::Image::new(icon.source()).tint(text_color).paint_at(ui, icon_rect);
-        let text_pos = egui::pos2(start_x + icon_size.x + gap, rect.center().y - galley.size().y / 2.0);
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(start_x + icon_size.x / 2.0, rect.center().y),
+            icon_size,
+        );
+        egui::Image::new(icon.source())
+            .tint(text_color)
+            .paint_at(ui, icon_rect);
+        let text_pos = egui::pos2(
+            start_x + icon_size.x + gap,
+            rect.center().y - galley.size().y / 2.0,
+        );
         ui.painter().galley(text_pos, galley, text_color);
     }
     response
@@ -3981,7 +4276,13 @@ fn icon_step_button(
 /// `size` must match the asset's own aspect ratio — `paint_at` stretches to
 /// fill whatever rect it's given, and `flash.svg` in particular is far from
 /// square (27×40 in `FlashSvg`'s real `height="40px"` usage).
-fn draw_step_icon(ui: &mut egui::Ui, source: egui::ImageSource<'static>, center: egui::Pos2, size: egui::Vec2, color: egui::Color32) {
+fn draw_step_icon(
+    ui: &mut egui::Ui,
+    source: egui::ImageSource<'static>,
+    center: egui::Pos2,
+    size: egui::Vec2,
+    color: egui::Color32,
+) {
     let rect = egui::Rect::from_center_size(center, size);
     egui::Image::new(source).tint(color).paint_at(ui, rect);
 }
@@ -4015,12 +4316,22 @@ fn draw_step_icon(ui: &mut egui::Ui, source: egui::ImageSource<'static>, center:
 fn centered_row(ui: &mut egui::Ui, add_contents: impl Fn(&mut egui::Ui)) -> egui::Rect {
     let avail = ui.available_rect_before_wrap();
     let probe_rect = egui::Rect::from_min_size(avail.min, egui::vec2(avail.width(), f32::INFINITY));
-    let mut probe_ui =
-        ui.new_child(egui::UiBuilder::new().max_rect(probe_rect).invisible().sizing_pass());
-    let row_width = probe_ui.horizontal(|ui| add_contents(ui)).response.rect.width();
+    let mut probe_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(probe_rect)
+            .invisible()
+            .sizing_pass(),
+    );
+    let row_width = probe_ui
+        .horizontal(|ui| add_contents(ui))
+        .response
+        .rect
+        .width();
     let left = avail.min.x + ((avail.width() - row_width).max(0.0) / 2.0);
-    let row_rect =
-        egui::Rect::from_min_size(egui::pos2(left, avail.min.y), egui::vec2(row_width, avail.height()));
+    let row_rect = egui::Rect::from_min_size(
+        egui::pos2(left, avail.min.y),
+        egui::vec2(row_width, avail.height()),
+    );
     ui.scope_builder(egui::UiBuilder::new().max_rect(row_rect), |ui| {
         ui.horizontal(|ui| add_contents(ui));
     })
@@ -4126,7 +4437,11 @@ fn header_icon(ui: &mut egui::Ui, icon: HeaderIcon, sense: egui::Sense) -> egui:
     // pass here read `colors.backgroundHover` as a filled rect, which
     // looked like a stray grey square around the glyph rather than a
     // hover state on the glyph).
-    let tint = if response.hovered() { palette::TEXT_ON_DARK_WEAK } else { palette::TEXT_ON_DARK };
+    let tint = if response.hovered() {
+        palette::TEXT_ON_DARK_WEAK
+    } else {
+        palette::TEXT_ON_DARK
+    };
     // Only for the clickable one (`Settings`, `Sense::click()`) — the
     // help icon is `Sense::hover()` only (no help screen exists yet), and
     // a hand cursor on it would wrongly suggest it does something.
@@ -4134,7 +4449,9 @@ fn header_icon(ui: &mut egui::Ui, icon: HeaderIcon, sense: egui::Sense) -> egui:
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let glyph_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(24.0, 24.0));
-    egui::Image::new(icon.source()).tint(tint).paint_at(ui, glyph_rect);
+    egui::Image::new(icon.source())
+        .tint(tint)
+        .paint_at(ui, glyph_rect);
     response
 }
 
@@ -4172,7 +4489,10 @@ const MODAL_TOP_OFFSET: f32 = 56.0;
 /// can just be a constant derived from the margins above rather than
 /// querying the viewport.
 fn modal_size(_ctx: &egui::Context) -> egui::Vec2 {
-    egui::vec2(800.0 - 2.0 * MODAL_SIDE_MARGIN, 480.0 - MODAL_TOP_OFFSET - MODAL_BOTTOM_MARGIN)
+    egui::vec2(
+        800.0 - 2.0 * MODAL_SIDE_MARGIN,
+        480.0 - MODAL_TOP_OFFSET - MODAL_BOTTOM_MARGIN,
+    )
 }
 
 /// How far below the window's own top edge a `modal_size`-sized window's
@@ -4199,9 +4519,15 @@ fn modal_button(
     enabled: bool,
     min_width: f32,
 ) -> egui::Response {
-    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
     let font_id = egui::FontId::new(14.0, button_font_family());
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font_id, egui::Color32::PLACEHOLDER);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font_id, egui::Color32::PLACEHOLDER);
     let natural = galley.size() + egui::vec2(48.0, 24.0);
     let size = egui::vec2(natural.x.max(min_width), natural.y);
     let (rect, response) = ui.allocate_exact_size(size, sense);
@@ -4213,7 +4539,11 @@ fn modal_button(
     hand_cursor_if(ui, hovered);
     let (fill, text_color, border) = match (primary, enabled, hovered) {
         (true, true, hovered) => (
-            if hovered { palette::DARK_BG_HOVER } else { palette::DARK_BG },
+            if hovered {
+                palette::DARK_BG_HOVER
+            } else {
+                palette::DARK_BG
+            },
             palette::ICON_CREAM,
             None,
         ),
@@ -4233,9 +4563,15 @@ fn modal_button(
             ui.painter().rect_filled(rect, 0.0, fill);
         }
         if let Some(border_color) = border {
-            ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0, border_color), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0, border_color),
+                egui::StrokeKind::Inside,
+            );
         }
-        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, text_color);
+        ui.painter()
+            .galley(rect.center() - galley.size() / 2.0, galley, text_color);
     }
     response
 }
@@ -4267,8 +4603,16 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
             egui::Stroke::new(1.0, palette::TOGGLE_TRACK_OUTLINE),
             egui::StrokeKind::Inside,
         );
-        let knob_x = if *on { rect.right() - radius } else { rect.left() + radius };
-        ui.painter().circle_filled(egui::pos2(knob_x, rect.center().y), radius, palette::DARK_BG);
+        let knob_x = if *on {
+            rect.right() - radius
+        } else {
+            rect.left() + radius
+        };
+        ui.painter().circle_filled(
+            egui::pos2(knob_x, rect.center().y),
+            radius,
+            palette::DARK_BG,
+        );
     }
     response
 }
@@ -4302,9 +4646,10 @@ fn apply_visuals(ctx: &egui::Context) {
     // `theme.ts`'s `global.font.size: 16` — the body default egui ships
     // with is smaller than that.
     ctx.all_styles_mut(|style| {
-        style
-            .text_styles
-            .insert(egui::TextStyle::Body, egui::FontId::new(16.0, egui::FontFamily::Proportional));
+        style.text_styles.insert(
+            egui::TextStyle::Body,
+            egui::FontId::new(16.0, egui::FontFamily::Proportional),
+        );
     });
 }
 
@@ -4319,7 +4664,9 @@ fn apply_visuals(ctx: &egui::Context) {
 fn install_fonts(ctx: &egui::Context) {
     ctx.add_font(egui::FontInsert::new(
         "FunnelSans",
-        egui::FontData::from_static(include_bytes!("../../assets/gui/fonts/FunnelSans-VariableFont_wght.ttf")),
+        egui::FontData::from_static(include_bytes!(
+            "../../assets/gui/fonts/FunnelSans-VariableFont_wght.ttf"
+        )),
         vec![egui::InsertFontFamily {
             family: egui::FontFamily::Proportional,
             priority: egui::FontPriority::Highest,
@@ -4447,6 +4794,10 @@ fn build_app(cc: &eframe::CreationContext<'_>, image: Option<PathBuf>) -> App {
     App::new(image)
 }
 
+#[cfg(test)]
+mod e2e_macos_clone_tests;
+#[cfg(test)]
+mod pixel_tests;
 /// A headless `egui::Context` can run a full layout pass with no display
 /// server, GPU, or window at all — only the real `eframe`/`glow` backend
 /// needs one of those, and this never reaches it. That makes it possible
@@ -4459,10 +4810,6 @@ fn build_app(cc: &eframe::CreationContext<'_>, image: Option<PathBuf>) -> App {
 // for what it catches and what it can't, and why they're split this way.
 #[cfg(test)]
 mod snapshot_tests;
-#[cfg(test)]
-mod pixel_tests;
-#[cfg(test)]
-mod e2e_macos_clone_tests;
 
 #[cfg(test)]
 mod layout_tests {
@@ -4476,7 +4823,10 @@ mod layout_tests {
         let ctx = egui::Context::default();
         install_fonts(&ctx);
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 480.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 480.0),
+            )),
             ..Default::default()
         };
         // `body` as `FnMut`, called directly (an earlier version wrapped
@@ -4492,9 +4842,11 @@ mod layout_tests {
         // out is correct either way: later passes are strictly more
         // accurate than earlier ones, never different in kind.
         let output = ctx.run_ui(input, |ctx| {
-            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                body(ui);
-            });
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    body(ui);
+                });
         });
         output.drop_without_applying_deltas();
     }
@@ -4536,7 +4888,8 @@ mod layout_tests {
         let mut app = done_app();
         let mut rects = None;
         run_frame(|ui| rects = Some(app.finish_screen(ui)));
-        let (_icon, _flash_another, find_out_more) = rects.expect("run_frame calls body at least once");
+        let (_icon, _flash_another, find_out_more) =
+            rects.expect("run_frame calls body at least once");
         assert!(
             find_out_more.bottom() <= 480.5,
             "find_out_more={find_out_more:?} runs off the bottom of the 480px-tall window"
@@ -4554,7 +4907,8 @@ mod layout_tests {
         let mut app = done_app();
         let mut rects = None;
         run_frame(|ui| rects = Some(app.finish_screen(ui)));
-        let (icon, _flash_another, _find_out_more) = rects.expect("run_frame calls body at least once");
+        let (icon, _flash_another, _find_out_more) =
+            rects.expect("run_frame calls body at least once");
         // The pane's own *content* area, inset by finish_screen's Frame
         // margin (left: 35, right: 12) — not the raw 0..(800*0.362) outer
         // rect, which is ~12px off-center from what the icon is actually

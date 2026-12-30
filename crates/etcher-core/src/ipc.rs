@@ -25,7 +25,7 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::{EtcherError, ErrorCode, Result};
+use crate::{ErrorCode, EtcherError, Result};
 
 /// Messages from the terminal UI to the helper.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -37,9 +37,7 @@ use crate::{EtcherError, ErrorCode, Result};
 pub enum Request {
     /// First message on the connection, sent by the helper to prove it was
     /// started by this terminal UI.
-    Hello {
-        token: String,
-    },
+    Hello { token: String },
     /// Write the image that follows as frames to `devices` (device paths as
     /// listed by `etcher drives list`).
     Flash {
@@ -73,7 +71,11 @@ pub enum Request {
 
 /// Where a [`Request::Clone`]'s bytes end up.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum CloneDestination {
     /// The helper opens this drive itself and writes to it directly, same
     /// as a `Flash` destination — both ends are already privileged, so

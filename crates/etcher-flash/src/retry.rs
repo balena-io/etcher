@@ -5,7 +5,7 @@
 use std::io;
 use std::time::Duration;
 
-use etcher_core::{EtcherError, ErrorCode};
+use etcher_core::{ErrorCode, EtcherError};
 
 pub(crate) const DEFAULT_RETRIES: u32 = 5;
 const BASE_DELAY: Duration = Duration::from_millis(100);

@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use etcher_core::{EtcherError, ErrorCode, Event, Result};
+use etcher_core::{ErrorCode, EtcherError, Event, Result};
 use etcher_image::{BalenaBoot, SourceMetadata};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, KeyEventKind};

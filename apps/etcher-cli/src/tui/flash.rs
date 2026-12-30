@@ -9,7 +9,7 @@
 //! the request itself; nothing here is trusted by it.
 
 use etcher_core::ipc::HelperListener;
-use etcher_core::{EtcherError, ErrorCode, Event, FlashPhase, FlashProgress};
+use etcher_core::{ErrorCode, EtcherError, Event, FlashPhase, FlashProgress};
 use etcher_drives::{Status, StatusInfo};
 use ratatui::DefaultTerminal;
 use ratatui::style::Stylize;
