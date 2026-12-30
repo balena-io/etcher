@@ -9,7 +9,6 @@
 mod app;
 mod browse;
 mod doc;
-mod elevate;
 mod flash;
 mod fmt;
 mod targets;

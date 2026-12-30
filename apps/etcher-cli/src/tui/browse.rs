@@ -24,6 +24,9 @@ pub struct Browser {
     dir: PathBuf,
     /// Files shown unless `show_all`; `None` shows every file.
     extensions: Option<&'static [&'static str]>,
+    /// Whether a typed `http(s)://` or `etcher://` link is accepted here
+    /// (only makes sense for picking an image, not `config.json`/a key).
+    allow_url: bool,
     show_all: bool,
     entries: Vec<Entry>,
     filter: String,
@@ -35,6 +38,9 @@ pub enum Outcome {
     Open,
     Cancelled,
     Picked(PathBuf),
+    /// A typed `http(s)://` or `etcher://` link, already unwrapped to its
+    /// real `http(s)://` URL. Only returned when `allow_url` is set.
+    PickedUrl(String),
 }
 
 impl Browser {
@@ -42,11 +48,13 @@ impl Browser {
         title: &'static str,
         dir: PathBuf,
         extensions: Option<&'static [&'static str]>,
+        allow_url: bool,
     ) -> Self {
         let mut browser = Self {
             title,
             dir: PathBuf::new(),
             extensions,
+            allow_url,
             show_all: false,
             entries: Vec::new(),
             filter: String::new(),
@@ -225,9 +233,9 @@ impl Browser {
         };
         let filter_line = match &self.error {
             Some(e) => Line::from(e.as_str().red()),
-            None if self.filter.is_empty() => {
-                Line::from(format!("Type to filter or paste a path · showing {hint}").dark_gray())
-            }
+            None if self.filter.is_empty() => Line::from(
+                format!("Type to filter or paste a path · showing {hint}").dark_gray(),
+            ),
             None => Line::from(vec![
                 Span::raw("› "),
                 Span::raw(self.filter.as_str()).bold(),
@@ -274,7 +282,7 @@ mod tests {
         std::fs::write(dir.path().join("pi.img.xz"), b"x").unwrap();
         std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
         std::fs::write(dir.path().join(".hidden.img"), b"x").unwrap();
-        let mut browser = Browser::new("t", dir.path().to_path_buf(), Some(&["img", "xz"]));
+        let mut browser = Browser::new("t", dir.path().to_path_buf(), Some(&["img", "xz"]), true);
         let names = |b: &Browser| {
             b.visible()
                 .iter()

@@ -10,3 +10,27 @@ Apache-2.0 licensed projects by balena.io:
                      etcher-sdk tests/data at d572e6464cdf1930532a32abbba3b61e340aa5d1)
 - takeover           https://github.com/balena-os/takeover
 - migrator           https://github.com/balena-os/migrator
+
+The native GUI (apps/etcher-cli/assets/gui/) also embeds:
+
+- balenaEtcher's own icon/logo assets, unmodified (image.svg, drive.svg,
+  flash.svg, etcher-logo-light.svg, tgt.svg), Apache-2.0, from the same
+  balenaEtcher repo above.
+- Twelve icons from Font Awesome Free (file.svg, link.svg, copy.svg, gear.svg,
+  circle-question.svg, triangle-exclamation.svg, chevron-right.svg,
+  chevron-down.svg, circle-check.svg, circle-xmark.svg, circle.svg,
+  apps/etcher-cli/assets/gui/fontawesome/, "solid" style, plus
+  brands/github.svg from the "brands" set), licensed
+  CC BY 4.0: https://fontawesome.com — Font Awesome Free icons by
+  @fontawesome — https://fontawesome.com/license/free (Icons: CC BY 4.0,
+  Fonts: SIL OFL 1.1, Code: MIT License). **Modified**: each file's root
+  `<svg>` now sets `fill="#ffffff"` (upstream's icons carry no fill at all,
+  relying on the browser's `fill="currentColor"` cascade, which has no
+  equivalent in this renderer) so they can be recolored with egui's
+  `.tint()`; no path geometry was changed. (chevron-right.svg/
+  chevron-down.svg are the "Use Image URL" modal's Authentication
+  expand/collapse toggle.)
+- balenaEtcher's two Funnel variable font files (apps/etcher-cli/assets/gui/fonts/,
+  FunnelSans-VariableFont_wght.ttf, FunnelDisplay-VariableFont_wght.ttf),
+  unmodified, SIL Open Font License 1.1 — full text alongside them
+  (FunnelSans-OFL.txt, FunnelDisplay-OFL.txt).

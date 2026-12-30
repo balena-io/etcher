@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use etcher_core::Result;
 use etcher_drives::{ImageRequirements, Severity, Status};
 use etcher_image::{BalenaBoot, Image, SOURCE_EXTENSIONS, SourceMetadata};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -73,6 +74,10 @@ pub struct App {
     step: Step,
     panel: Panel,
     image: Option<Selected>,
+    /// Keeps a downloaded image's temp file alive for as long as `image`
+    /// points at it; `None` for a plain local file. Dropping this (a new
+    /// pick, or quitting) deletes the file.
+    image_temp: Option<tempfile::TempDir>,
     /// The image being opened.
     reading: Option<PathBuf>,
     image_error: Option<String>,
@@ -98,6 +103,7 @@ impl App {
             step: Step::Image,
             panel: Panel::Content,
             image: None,
+            image_temp: None,
             reading: None,
             image_error: None,
             balena: BalenaState::NoImage,
@@ -110,6 +116,34 @@ impl App {
         }
     }
 
+    /// Shared tail of handling an opened image, whether it came from a
+    /// local pick or a finished download.
+    fn apply_image_result(&mut self, path: PathBuf, result: Result<SourceMetadata>) {
+        match result {
+            Ok(metadata) => {
+                self.targets
+                    .set_image(Some(ImageRequirements::new(&path, &metadata)));
+                self.image = Some(Selected {
+                    path: path.clone(),
+                    metadata,
+                });
+                self.balena = BalenaState::Reading;
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    let result = Image::open(&path).and_then(|i| i.balena());
+                    let _ = tx.send(Msg::BalenaRead { path, result });
+                });
+            }
+            Err(e) => {
+                self.image = None;
+                self.image_error = Some(e.message);
+                self.balena = BalenaState::NoImage;
+                self.targets.set_image(None);
+            }
+        }
+        self.reconcile_target();
+    }
+
     fn busy(&self) -> bool {
         self.flash.busy()
     }
@@ -117,6 +151,7 @@ impl App {
     /// Opens an image in the background; opening may decompress its start.
     pub fn open_image(&mut self, path: PathBuf) {
         self.image_dir = path.parent().map(PathBuf::from);
+        self.image_temp = None; // switching away from any previous download
         self.reading = Some(path.clone());
         self.image_error = None;
         let tx = self.tx.clone();
@@ -137,29 +172,7 @@ impl App {
                     return; // A newer pick is being read.
                 }
                 self.reading = None;
-                match result {
-                    Ok(metadata) => {
-                        self.targets
-                            .set_image(Some(ImageRequirements::new(&path, &metadata)));
-                        self.image = Some(Selected {
-                            path: path.clone(),
-                            metadata,
-                        });
-                        self.balena = BalenaState::Reading;
-                        let tx = self.tx.clone();
-                        std::thread::spawn(move || {
-                            let result = Image::open(&path).and_then(|i| i.balena());
-                            let _ = tx.send(Msg::BalenaRead { path, result });
-                        });
-                    }
-                    Err(e) => {
-                        self.image = None;
-                        self.image_error = Some(e.message);
-                        self.balena = BalenaState::NoImage;
-                        self.targets.set_image(None);
-                    }
-                }
-                self.reconcile_target();
+                self.apply_image_result(path, result);
             }
             Msg::BalenaRead { path, result } => {
                 if self.image.as_ref().map(|s| &s.path) != Some(&path) {
@@ -277,6 +290,7 @@ impl App {
                     self.browser = None;
                     self.open_image(path);
                 }
+                browse::Outcome::PickedUrl(_) => {}
             }
             return;
         }
@@ -332,7 +346,7 @@ impl App {
             .clone()
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_default();
-        self.browser = Some(Browser::new("Select image", dir, Some(SOURCE_EXTENSIONS)));
+        self.browser = Some(Browser::new("Select image", dir, Some(SOURCE_EXTENSIONS), true));
         true
     }
 

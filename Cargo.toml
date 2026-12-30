@@ -43,9 +43,3 @@ zstd = "0.14"
 lto = true
 codegen-units = 1
 strip = true
-
-# Size-optimised profile for the static binary pushed to migration targets.
-[profile.release-small]
-inherits = "release"
-opt-level = "z"
-panic = "abort"

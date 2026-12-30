@@ -4,6 +4,11 @@
 //! and exit codes are stable (see [`Exit`]). Run without a command in a
 //! terminal, it opens the interactive terminal UI ([`tui`]).
 
+mod elevate;
+mod flash_client;
+mod fmt;
+#[cfg(feature = "gui")]
+mod gui;
 mod helper;
 mod human;
 #[cfg(feature = "tui")]
@@ -13,6 +18,7 @@ mod write;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use etcher_core::{CancelToken, EtcherError, ErrorCode, Event, EventSink, NdjsonSink};
 use etcher_drives::{AssessedDrive, ImageRequirements};
@@ -22,7 +28,11 @@ use clap::{ArgAction, CommandFactory, Parser, Subcommand};
 use write::OpenDrives;
 
 #[derive(Parser)]
-#[command(name = "etcher", version, about = "Flash and clone disk images")]
+#[command(
+    name = "etcher",
+    version,
+    about = "Flash images and migrate devices to balenaOS"
+)]
 struct Cli {
     /// Machine-readable output: NDJSON events on stdout, logs on stderr.
     #[arg(long, global = true)]
@@ -56,6 +66,13 @@ enum Command {
     /// Open the interactive terminal UI (what `etcher` alone does in a terminal).
     #[cfg(feature = "tui")]
     Tui {
+        /// Start with this image selected.
+        #[arg(long)]
+        image: Option<PathBuf>,
+    },
+    /// Open the native GUI window, replicating Etcher's look.
+    #[cfg(feature = "gui")]
+    Gui {
         /// Start with this image selected.
         #[arg(long)]
         image: Option<PathBuf>,
@@ -177,6 +194,8 @@ fn main() -> ExitCode {
         Command::Schema => schema(),
         #[cfg(feature = "tui")]
         Command::Tui { image } => tui::run(image.clone(), cli.json),
+        #[cfg(feature = "gui")]
+        Command::Gui { image } => gui::run(image.clone()),
         Command::Helper {
             connect,
             token_file,
@@ -263,8 +282,54 @@ struct InspectOutput<'a> {
     balena: Option<BalenaImage>,
 }
 
+/// Drops every event after the first `Done`/`Failed`. Needed only for a
+/// pipelined URL flash: a zip's entry data can end (so the flash finishes
+/// and emits `Done`) well before the rest of the file — its central
+/// directory and end-of-central-directory record — has actually finished
+/// downloading, so the download thread can still be emitting its own
+/// `StageChanged` after that point. The CLI contract promises `Done`/
+/// `Failed` is the last event on `--json`'s stdout; without this gate, a
+/// late one from the still-running download thread could land after it.
+struct TerminalGate<S> {
+    inner: S,
+    done: std::sync::atomic::AtomicBool,
+}
+
+impl<S: EventSink> TerminalGate<S> {
+    fn new(inner: S) -> Self {
+        Self {
+            inner,
+            done: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl<S: EventSink> EventSink for TerminalGate<S> {
+    fn emit(&self, event: Event) {
+        use std::sync::atomic::Ordering;
+        if self.done.load(Ordering::Acquire) {
+            return;
+        }
+        let terminal = matches!(event, Event::Done { .. } | Event::Failed { .. });
+        self.inner.emit(event);
+        if terminal {
+            self.done.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// Local-file source only for now — URL sources are a later addition.
+fn resolve_cli_source(
+    source: &Path,
+    _json: bool,
+    _stdout_progress: bool,
+) -> Result<(PathBuf, Option<tempfile::TempDir>), EtcherError> {
+    Ok((source.to_path_buf(), None))
+}
+
 fn inspect(source: &Path, json: bool) -> Result<Exit, EtcherError> {
-    let image = Image::open(source)?;
+    let (source, _temp) = resolve_cli_source(source, json, false)?;
+    let image = Image::open(&source)?;
     let meta = image.metadata();
     let balena = image.balena()?.map(|b| b.image);
     if json {
@@ -288,8 +353,9 @@ fn inspect(source: &Path, json: bool) -> Result<Exit, EtcherError> {
 fn list_drives(image: Option<&Path>, all: bool, json: bool) -> Result<Exit, EtcherError> {
     let requirements = match image {
         Some(path) => {
-            let opened = Image::open(path)?;
-            Some(ImageRequirements::new(path, opened.metadata()))
+            let (path, _temp) = resolve_cli_source(path, json, false)?;
+            let opened = Image::open(&path)?;
+            Some(ImageRequirements::new(&path, opened.metadata()))
         }
         None => None,
     };
@@ -313,7 +379,15 @@ fn list_drives(image: Option<&Path>, all: bool, json: bool) -> Result<Exit, Etch
 fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
     let (devices, files): (Vec<&PathBuf>, Vec<&PathBuf>) =
         args.to.iter().partition(|p| is_device_path(p));
-    check_files(&args.source, &files, args.yes)?;
+    let cancel = CancelToken::new();
+
+    let json_events: Option<Arc<dyn EventSink>> = json.then(|| {
+        Arc::new(TerminalGate::new(NdjsonSink::new(std::io::stdout()))) as Arc<dyn EventSink>
+    });
+
+    let image = Image::open(&args.source)?;
+
+    check_files(image.path(), &files, args.yes)?;
     if !devices.is_empty() && !args.yes {
         let list: Vec<String> = devices.iter().map(|d| d.display().to_string()).collect();
         return Err(EtcherError::new(
@@ -324,7 +398,6 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
             ),
         ));
     }
-    let image = Image::open(&args.source)?;
 
     let mut targets: Vec<Box<dyn Target>> = Vec::new();
     for path in &files {
@@ -347,15 +420,8 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
         verify: !args.no_verify,
         ..FlashOptions::default()
     };
-    let cancel = CancelToken::new();
-    let result = if json {
-        etcher_flash::flash(
-            &image,
-            targets,
-            &options,
-            &NdjsonSink::new(std::io::stdout()),
-            &cancel,
-        )
+    let result = if let Some(events) = &json_events {
+        etcher_flash::flash(&image, targets, &options, events.as_ref(), &cancel)
     } else {
         let sink = human::ProgressSink::new(image.metadata().name.clone());
         let result = etcher_flash::flash(&image, targets, &options, &sink, &cancel);

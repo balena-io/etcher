@@ -151,40 +151,10 @@ impl Image {
         }
 
         // Walk the remaining layers by streaming, sniffing each decoded stream.
-        let mut stream = open_stream(&path, &layers, Arc::default())?;
-        loop {
-            let (head, rest) =
-                peek(stream, 512).map_err(|e| decode_err("decompressing image", e))?;
-            stream = rest;
-            let layer = match sniff(&head) {
-                None => break,
-                Some(Format::Gzip) => Layer::Gzip,
-                Some(Format::Bzip2) => Layer::Bzip2,
-                Some(Format::Xz) => Layer::Xz,
-                Some(Format::Zstd) => Layer::Zstd,
-                Some(Format::Zip) => {
-                    let entry = zip_stream::find_entry(stream, None)
-                        .map_err(|e| decode_err("reading zip", e))?
-                        .ok_or_else(|| invalid(NO_MATCHING_FILE_MSG))?;
-                    if extension(Path::new(&entry.name)).as_deref() == Some("dmg") {
-                        return Err(unsupported("DMG images are not supported yet"));
-                    }
-                    inner_size = entry.size;
-                    inner_name = Some(base_name(&entry.name));
-                    stream = entry.reader;
-                    layers.push(Layer::StreamZip { name: entry.name });
-                    continue;
-                }
-                Some(Format::Dmg) => unreachable!("DMG is not sniffed from a stream"),
-            };
-            stream = wrap(&layer, stream)?;
-            // The name and size of an inner zip no longer apply once something wraps it
-            // (cannot happen in practice: zip entries must be named like images).
-            layers.push(layer);
-            if layers.len() > MAX_LAYERS {
-                return Err(invalid("too many nested compression layers"));
-            }
-        }
+        let stream = open_stream(&path, &layers, Arc::default())?;
+        let (layers, mut stream, sniffed_size, sniffed_name) = sniff_layers(stream, layers)?;
+        inner_size = sniffed_size.or(inner_size);
+        inner_name = sniffed_name.or(inner_name);
 
         // Partition table from the start of the raw image.
         let mut probe = vec![0u8; PARTITION_PROBE];
@@ -275,6 +245,53 @@ impl Image {
             root_position,
         })
     }
+}
+
+/// `(layers found, the stream past them, the inner file's size and name, if
+/// a zip entry gave them)`.
+type SniffedLayers = (Vec<Layer>, BoxRead, Option<u64>, Option<String>);
+
+/// Walks layers by streaming (gz/bz2/xz/zstd/zip) starting from `stream`,
+/// appending each one found to `layers`. Shared by [`Image::open`] (after
+/// its eager, seeking top-level-zip special case, if any) and
+/// [`Image::open_growing`] (which has no such special case: everything,
+/// including a top-level zip, goes through here).
+fn sniff_layers(mut stream: BoxRead, mut layers: Vec<Layer>) -> Result<SniffedLayers> {
+    let mut inner_size = None;
+    let mut inner_name = None;
+    loop {
+        let (head, rest) = peek(stream, 512).map_err(|e| decode_err("decompressing image", e))?;
+        stream = rest;
+        let layer = match sniff(&head) {
+            None => break,
+            Some(Format::Gzip) => Layer::Gzip,
+            Some(Format::Bzip2) => Layer::Bzip2,
+            Some(Format::Xz) => Layer::Xz,
+            Some(Format::Zstd) => Layer::Zstd,
+            Some(Format::Zip) => {
+                let entry = zip_stream::find_entry(stream, None)
+                    .map_err(|e| decode_err("reading zip", e))?
+                    .ok_or_else(|| invalid(NO_MATCHING_FILE_MSG))?;
+                if extension(Path::new(&entry.name)).as_deref() == Some("dmg") {
+                    return Err(unsupported("DMG images are not supported yet"));
+                }
+                inner_size = entry.size;
+                inner_name = Some(base_name(&entry.name));
+                stream = entry.reader;
+                layers.push(Layer::StreamZip { name: entry.name });
+                continue;
+            }
+            Some(Format::Dmg) => unreachable!("DMG is not sniffed from a stream"),
+        };
+        stream = wrap(&layer, stream)?;
+        // The name and size of an inner zip no longer apply once something wraps it
+        // (cannot happen in practice: zip entries must be named like images).
+        layers.push(layer);
+        if layers.len() > MAX_LAYERS {
+            return Err(invalid("too many nested compression layers"));
+        }
+    }
+    Ok((layers, stream, inner_size, inner_name))
 }
 
 /// Opens `path` and applies `layers` in order.

@@ -18,7 +18,7 @@ cargo fmt --all --check && echo "fmt ok"
 
 section "linux: clippy"
 cargo clippy --all-targets -q -- -D warnings && echo "clippy ok"
-cargo clippy -p etcher-cli --no-default-features --all-targets -q -- -D warnings && echo "clippy without the terminal UI ok"
+cargo clippy -p etcher-cli --no-default-features --features migrate --all-targets -q -- -D warnings && echo "clippy without the terminal UI ok (the real agent-build feature set)"
 
 section "linux: tests"
 cargo test -q 2>&1 | grep -E "test result|panicked|FAILED|error" || true
@@ -28,6 +28,9 @@ cargo build -q -p etcher-cli
 lsblk --version || true
 ./target/debug/etcher drives list --all || echo "exit=$?"
 ./target/debug/etcher --json drives list --all | head -c 600; echo
+
+section "linux: network discovery (container network, no hosts expected)"
+./target/debug/etcher hosts list --seconds 5 || echo "exit=$?"
 
 section "linux: MSRV 1.88"
 rustup toolchain install 1.88 --profile minimal >/dev/null 2>&1

@@ -1,0 +1,25 @@
+---
+source: apps/etcher-cli/src/gui/snapshot_tests.rs
+expression: dump
+---
+Window
+  GenericContainer
+    Pane
+      GenericContainer
+        GenericContainer
+        GenericContainer
+          GenericContainer
+        GenericContainer
+          GenericContainer
+            Unknown [696,16 32x32]
+        GenericContainer
+          GenericContainer
+            GenericContainer
+              Button "Flash from file" [56,234 199x51]
+              Button "Clone drive" [56,288 199x51] (disabled)
+          GenericContainer
+            GenericContainer
+              Button "Select target" [301,234 199x51] (disabled)
+          GenericContainer
+            GenericContainer
+              Button "Flash!" [546,234 199x51] (disabled)
