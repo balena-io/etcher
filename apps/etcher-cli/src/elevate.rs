@@ -87,6 +87,9 @@ pub fn needs_terminal() -> bool {
 /// (the caller must have released it first, see [`needs_terminal`]), the
 /// UAC dialog on Windows, unprivileged directly on macOS.
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+// Unused on Windows: `runas_spawn` (the Windows branch below) has no use
+// for it — the UAC dialog has its own fixed copy, not a per-call reason.
+#[cfg_attr(windows, allow(unused_variables))]
 pub fn spawn(program: &Path, args: &[String], purpose: &str) -> Result<Elevated> {
     if etcher_drives::is_elevated() || cfg!(target_os = "macos") {
         return spawn_directly(program, args);
