@@ -2671,16 +2671,23 @@ impl App {
         }
         if confirm {
             match etcher_image::resolve_source(text.trim()) {
-                Ok(SourceInput::Url(url)) => {
+                Ok(SourceInput::Url(mut url)) => {
                     self.modal = Modal::None;
                     // `username`/`password` are collected above (matching
-                    // real Etcher's `URLSelector`) but not yet threaded
-                    // through: `etcher_image`'s URL source
-                    // (`resolve_source`/`fetch_to_temp`/`fetch_streaming`)
-                    // has no `Authentication`/credentials parameter at all,
-                    // so there is nothing to wire them into yet without
-                    // inventing new library API — out of scope here.
-                    let _ = (username, password);
+                    // real Etcher's `URLSelector`): threaded through as an
+                    // HTTP Basic `Authorization` header on the very request
+                    // that's about to be sent, rather than silently
+                    // dropped — a user who filled these in expects the
+                    // fetch to use them, not to fail (or worse, quietly
+                    // download an unauthenticated error/login page) with
+                    // no indication why.
+                    if !username.is_empty() {
+                        use base64::Engine as _;
+                        let encoded = base64::engine::general_purpose::STANDARD
+                            .encode(format!("{username}:{password}"));
+                        url.headers
+                            .push(("Authorization".to_string(), format!("Basic {encoded}")));
+                    }
                     self.open_image_url(url);
                     return;
                 }

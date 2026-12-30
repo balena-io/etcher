@@ -39,7 +39,7 @@ usbboot = ["dep:etcher-usbboot", "dep:windows-sys"]
 # src/i18n.rs) — real Etcher's own i18n was GUI-only too (CLI/TUI stay
 # English, see i18n.rs's module doc), so these ride on `gui` rather than
 # being their own opt-in feature.
-gui = ["dep:eframe", "dep:egui", "dep:egui_extras", "dep:rfd", "dep:windows-sys", "dep:fluent-templates", "dep:sys-locale"]
+gui = ["dep:eframe", "dep:egui", "dep:egui_extras", "dep:rfd", "dep:windows-sys", "dep:fluent-templates", "dep:sys-locale", "dep:base64"]
 
 [dependencies]
 etcher-core.workspace = true
@@ -71,6 +71,11 @@ eframe = { version = "0.37", optional = true, default-features = false, features
     "x11",
 ] }
 egui = { version = "0.37", optional = true }
+# Encoding the "Use Image URL" dialog's optional username/password into an
+# HTTP Basic `Authorization` header — already in the dependency tree
+# (ureq's own TLS stack uses it), pinned to the same version here instead
+# of pulling in a second one.
+base64 = { version = "0.22", optional = true }
 # Telemetry event ids (apps/etcher-cli/src/telemetry): see the workspace
 # Cargo.toml's own comment on this dependency.
 fastrand.workspace = true
