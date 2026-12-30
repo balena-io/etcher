@@ -296,7 +296,12 @@ runs:
         for pair in aarch64-apple-darwin:arm64 x86_64-apple-darwin:x64; do
           target="${pair%%:*}"
           arch="${pair##*:}"
-          APP="${RUNNER_TEMP}/Etcher-${arch}.app"
+          # Named "Etcher.app" (not "Etcher-${arch}.app"): dmgbuild copies
+          # this bundle into the .dmg under its own basename, and the
+          # distributed app must be called "Etcher.app" regardless of
+          # which architecture's build produced it. The two architectures
+          # stay separate via this per-arch parent directory instead.
+          APP="${RUNNER_TEMP}/${arch}/Etcher.app"
           rm -rf "${APP}"
           mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Resources"
 
@@ -348,7 +353,7 @@ runs:
         set -euo pipefail
 
         for arch in arm64 x64; do
-          APP="${RUNNER_TEMP}/Etcher-${arch}.app"
+          APP="${RUNNER_TEMP}/${arch}/Etcher.app"
 
           codesign --force --sign "${APPLE_SIGNING_IDENTITY}" --timestamp \
             --options runtime \
@@ -373,7 +378,7 @@ runs:
               --apple-id "${XCODE_APP_LOADER_EMAIL}" \
               --password "${XCODE_APP_LOADER_PASSWORD}" \
               --team-id "${XCODE_APP_LOADER_TEAM_ID}"
-            echo "::error::notarization of Etcher-${arch}.app was not accepted (status: ${STATUS})"
+            echo "::error::notarization of Etcher.app (${arch}) was not accepted (status: ${STATUS})"
             exit 1
           fi
 
@@ -410,7 +415,7 @@ runs:
         set -euo pipefail
 
         for arch in arm64 x64; do
-          APP="${RUNNER_TEMP}/Etcher-${arch}.app"
+          APP="${RUNNER_TEMP}/${arch}/Etcher.app"
           DMG="Etcher-${VERSION}-${arch}.dmg"
 
           # The Finder-background + icon-position layout (same geometry as
