@@ -6,7 +6,12 @@ jobs:
   publish:
     runs-on: windows-latest # action can only be run on windows
     steps:
-      - uses: vedantmgoyal2009/winget-releaser@v2
+      # Pinned to an audited commit SHA, not the mutable v2 tag (finding
+      # #6 of the 2026-12 security audit): a compromise of this action's
+      # publish pipeline that pushed to v2 would otherwise take effect
+      # immediately, with WINGET_PAT in scope and no diff/review step.
+      # v2 resolved to this commit as of 2026-12-30; bump deliberately.
+      - uses: vedantmgoyal2009/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
         with:
           identifier: Balena.Etcher
           # matches something like "Etcher-2.1.12-x64.msi" (the Rust

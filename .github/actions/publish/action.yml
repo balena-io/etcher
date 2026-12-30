@@ -53,6 +53,33 @@ runs:
     # macOS architectures) meant every CI iteration on signing itself had to
     # wait out a long, unrelated build first. Matches master's own ordering,
     # which also imports the cert before building anything.
+    # Moved before "Import Apple code signing certificate" (findings #5
+    # and #13 of the 2026-12 security audit): this step has no dependency
+    # on the signing identity, and running it first means the unpinned-
+    # package install-time code (pipx builds dmgbuild from its sdist) no
+    # longer executes while the signing keychain is unlocked, default and
+    # holding the imported identity.
+    - name: Install dmgbuild
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The runner's Homebrew-managed Python refuses a plain `pip install`
+        # (PEP 668, "externally-managed-environment"). `pipx` gives dmgbuild
+        # its own isolated venv and symlinks just its CLI entry point into
+        # ~/.local/bin, which isn't on PATH yet in this non-interactive
+        # shell (that only happens via `pipx ensurepath`, which edits shell
+        # rc files nothing here sources), so add it explicitly.
+        #
+        # Pinned to a specific, vetted version (findings #5/#13), not
+        # "whatever's newest on PyPI today" — sha256 of the 2.0.0 sdist,
+        # for anyone diffing this against PyPI by hand, is
+        # 8775460fd888aebf56ed1eb9b947ac67e0a100eae2c23718aceb6bfd54ef99d3.
+        # Bump the version deliberately, not as a side effect of an
+        # unrelated change.
+        pipx install dmgbuild==2.0.0
+        echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+
     - name: Import Apple code signing certificate
       if: runner.os == 'macOS'
       shell: bash
@@ -257,7 +284,13 @@ runs:
       if: runner.os == 'Linux'
       shell: bash
       run: |
-        cargo install cargo-deb cargo-generate-rpm --locked
+        # Pinned to specific, vetted versions (finding #12 of the 2026-12
+        # security audit), not "whatever's newest on crates.io today":
+        # `--locked` only locks each tool's own dependency tree, not which
+        # version of the tool itself gets fetched. Versions current as of
+        # 2026-12-30; bump deliberately, not as a side effect of an
+        # unrelated change.
+        cargo install cargo-deb@3.8.0 cargo-generate-rpm@0.21.1 --locked
 
     - name: Build .deb
       if: runner.os == 'Linux'
@@ -320,7 +353,14 @@ runs:
       if: runner.os == 'Windows'
       shell: bash
       run: |
-        cargo install cargo-wix --locked
+        # Pinned to a specific, vetted version (finding #12 of the
+        # 2026-12 security audit), not "whatever's newest on crates.io
+        # today": this runs in the same job where the decoded Windows
+        # code-signing PKCS12 is on disk (see "Import Windows code
+        # signing certificate" above, and the cleanup step after "Sign
+        # the .msi" below). Version current as of 2026-12-30; bump
+        # deliberately.
+        cargo install cargo-wix@0.3.9 --locked
         # cargo-wix's stock template (apps/etcher-cli/wix/main.wxs) refers to
         # `wix\License.rtf` expecting the WiX toolset to run with the crate
         # directory as its working directory — true when you `cd` into a
@@ -362,6 +402,17 @@ runs:
         SM_API_KEY: ${{ fromJSON(inputs.secrets).SM_API_KEY }}
         SM_CODE_SIGNING_CERT_SHA1_HASH: ${{ fromJSON(inputs.secrets).SM_CODE_SIGNING_CERT_SHA1_HASH }}
         TIMESTAMP_SERVER: http://timestamp.digicert.com
+
+    # Finding #12 of the 2026-12 security audit: the decoded PKCS12 was
+    # left on disk for the rest of the job, including the later `cargo
+    # install cargo-wix`/`cargo-wix` steps above, which run third-party
+    # code with filesystem access to it. Delete it right after its last
+    # use (this is the last Windows signing step) instead. `if: always()`
+    # so it's removed even if signing itself failed.
+    - name: Delete the decoded Windows code-signing certificate
+      if: always() && runner.os == 'Windows'
+      shell: bash
+      run: rm -f "${{ runner.temp }}/Certificate_pkcs12.p12"
 
     # ---------------------------------------------------------------------
     # macOS: hand-assembled Etcher.app, codesigned + notarized, then a .dmg
@@ -490,20 +541,6 @@ runs:
         XCODE_APP_LOADER_EMAIL: ${{ fromJSON(inputs.secrets).XCODE_APP_LOADER_EMAIL }}
         XCODE_APP_LOADER_PASSWORD: ${{ fromJSON(inputs.secrets).XCODE_APP_LOADER_PASSWORD }}
         XCODE_APP_LOADER_TEAM_ID: ${{ fromJSON(inputs.secrets).XCODE_APP_LOADER_TEAM_ID }}
-
-    - name: Install dmgbuild
-      if: runner.os == 'macOS'
-      shell: bash
-      run: |
-        set -euo pipefail
-        # The runner's Homebrew-managed Python refuses a plain `pip install`
-        # (PEP 668, "externally-managed-environment"). `pipx` gives dmgbuild
-        # its own isolated venv and symlinks just its CLI entry point into
-        # ~/.local/bin, which isn't on PATH yet in this non-interactive
-        # shell (that only happens via `pipx ensurepath`, which edits shell
-        # rc files nothing here sources), so add it explicitly.
-        pipx install dmgbuild
-        echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
 
     - name: Build, sign and notarize the .dmg (both architectures)
       if: runner.os == 'macOS'
@@ -640,7 +677,12 @@ runs:
         fi
 
     - name: Upload artifacts
-      uses: actions/upload-artifact@v4
+      # Pinned to an audited commit SHA, not the mutable v4 tag (finding
+      # #23 of the 2026-12 security audit): this step still runs on the
+      # macOS leg's own runner, where the signing keychain unlocked
+      # earlier in the job has not yet relocked. v4.6.2 resolved to this
+      # commit as of 2026-12-30; bump deliberately.
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: gh-release-${{ github.event.pull_request.head.sha || github.event.head_commit.id }}-${{ runner.os }}-${{ runner.arch }}
         path: dist
