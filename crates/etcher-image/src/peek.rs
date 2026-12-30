@@ -33,6 +33,27 @@ impl<R: Read> Read for CountingReader<R> {
     }
 }
 
+/// Discards up to `cap` bytes from `reader` (reading past `cap` only far
+/// enough to tell there was more), returning how many there actually were.
+/// For skipping over data this process doesn't otherwise want — a
+/// non-matching zip entry, a partition table's declared gap — but reads
+/// out of a decompressor anyway to get past it: without a cap, a crafted
+/// small compressed input that decompresses to an enormous (or, for a
+/// streamed entry with no declared size, effectively unbounded) output
+/// makes this process spend unbounded CPU time and I/O discarding it, a
+/// decompression-bomb denial of service against the one open/flash
+/// attempt reading it.
+pub(crate) fn copy_capped(reader: &mut impl Read, cap: u64) -> io::Result<u64> {
+    let copied = io::copy(&mut reader.take(cap + 1), &mut io::sink())?;
+    if copied > cap {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "decompressed more data than expected while skipping past it",
+        ));
+    }
+    Ok(copied)
+}
+
 /// Reads until `buf` is full or EOF; returns the number of bytes read.
 pub(crate) fn read_full(reader: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
     let mut filled = 0;

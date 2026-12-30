@@ -23,7 +23,7 @@ use serde_json::{Map, Value};
 
 use crate::Image;
 use crate::partition::Partition;
-use crate::peek::read_full;
+use crate::peek::{copy_capped, read_full};
 
 /// Boot partition labels: a normal image, and a flasher (installer) image.
 const BOOT_LABEL: &str = "resin-boot";
@@ -35,6 +35,16 @@ const MAX_BOOT_PARTITION: u64 = 256 * 1024 * 1024;
 const MAX_CANDIDATES: usize = 4;
 /// Upper bound for the small text files read from the boot partition.
 const MAX_FILE: u64 = 1024 * 1024;
+/// How far past the previous candidate's end `balena()` will decompress
+/// and discard looking for the next one's declared offset, for a
+/// compressed or growing image. A partition table's `offset` field is
+/// attacker-controlled and otherwise unvalidated against the image's own
+/// size; without a cap, pairing a small compressed "decompression bomb"
+/// with a crafted huge offset makes this decompress (and discard) the
+/// whole thing just to reach it. Generous enough for any real partition
+/// layout (the boot partition is always near the start of a balenaOS
+/// image) while still bounding the worst case.
+const MAX_SKIP_TO_PARTITION: u64 = 8 * 1024 * 1024 * 1024;
 
 /// What the boot partition says about a balenaOS image.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -261,11 +271,10 @@ impl Image {
             if p.offset < position {
                 continue; // Overlaps the previous one: a malformed table.
             }
-            io::copy(
-                &mut (&mut stream).take(p.offset - position),
-                &mut io::sink(),
-            )
-            .map_err(read_err)?;
+            if p.offset - position > MAX_SKIP_TO_PARTITION {
+                continue; // Implausibly far for a real boot partition.
+            }
+            copy_capped(&mut stream, p.offset - position).map_err(read_err)?;
             let mut data = vec![0u8; p.size as usize];
             let n = read_full(&mut stream, &mut data).map_err(read_err)?;
             position = p.offset + n as u64;
