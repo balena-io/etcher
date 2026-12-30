@@ -69,7 +69,7 @@ use super::*;
 fn harness_for(phase: Phase, image: Option<SelectedImage>) -> Harness<'static, App> {
     let mut harness = Harness::builder()
         .with_size(egui::Vec2::new(800.0, 480.0))
-        .build_eframe(|cc| build_app(cc, None));
+        .build_eframe(|cc| build_app(cc, None, false));
     // `build_app` calls the real `App::new`, which starts a background
     // thread polling this actual machine's drives — `Harness::run()` steps
     // several real frames, each draining that channel, so a fixture's own

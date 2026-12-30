@@ -44,33 +44,73 @@ fn transfer_err(context: &str, err: TransferError) -> EtcherError {
     EtcherError::new(code, format!("{context}: {err}"))
 }
 
+/// `ERROR_ACCESS_DENIED`: what Windows' `CreateFile` returns opening a
+/// device whose bound driver *is* correctly `winusb` (confirmed by reading
+/// `nusb`'s own `claim_interface` — this path is only reached once
+/// `get_driver_name` already matched `"winusb"`; the actual "wrong driver"
+/// case is its own, separate `ErrorKind::Unsupported` below) — observed
+/// against real CM4 hardware with a Zadig/libwdi-installed WinUSB driver
+/// already `Started`, no other process holding it open, and even right
+/// after a reboot. What fixed it there: pausing Malwarebytes' real-time
+/// protection made this exact error go away and usbboot proceeded — a
+/// single before/after observation, not a controlled repro (Malwarebytes
+/// was never re-enabled afterwards to confirm the error returns), but the
+/// best lead so far. Another process genuinely holding the device open
+/// (WinUSB only allows one open handle at a time) is the other confirmed
+/// cause: on the same bot, with Malwarebytes' service stopped, Sysinternals
+/// `handle.exe` showed NovaStar NovaLCT's `MarsServerProvider.exe` (LED
+/// controller software that opens every WinUSB device it sees) holding the
+/// CM4's `\Device\USBPDO-*`; stopping it let usbboot run to completion. So
+/// the hint below names both, plus the usual `rpiboot`/Zadig/previous-run
+/// suspects.
+#[cfg(windows)]
+const WINDOWS_ACCESS_DENIED: u32 = 5;
+
 /// Maps a `nusb::Error` (as opposed to a [`TransferError`], see
-/// [`transfer_err`]) from opening a device/interface/endpoint. The two
-/// cases this project's own decisions call for distinguishing clearly,
-/// rather than as a generic `Io`:
-/// - `ErrorKind::Unsupported`: on Windows, this is exactly what `nusb`
-///   returns when no WinUSB driver is bound to the device (confirmed by
-///   reading `nusb`'s own Windows backend, not guessed) — the gap the
-///   user explicitly chose to "detect and fail clearly" on rather than
-///   port `winusb-driver-generator` in this pass.
+/// [`transfer_err`]) from opening a device/interface/endpoint. The cases
+/// this project's own decisions call for distinguishing clearly, rather
+/// than as a generic `Io`:
+/// - `ErrorKind::Unsupported`: on Windows, `nusb`'s own `claim_interface`
+///   returns exactly this ("incompatible driver is installed for this
+///   device") when the bound driver is neither `winusb` nor `usbccgp` —
+///   the real "no WinUSB driver bound yet" signal, and the gap the user
+///   explicitly chose to "detect and fail clearly" on rather than port
+///   `winusb-driver-generator` in this pass.
+/// - On Windows, [`WINDOWS_ACCESS_DENIED`] — see its own doc: a *different*
+///   failure from the above, even though both show up as "claiming
+///   interface 0 failed" — this one happens with the right driver already
+///   bound.
 /// - `ErrorKind::PermissionDenied`: on Linux without a udev rule granting
 ///   unprivileged `usbfs` access to this vendor id, opening it as a
 ///   non-root user fails exactly this way.
 pub(crate) fn open_err(context: &str, err: nusb::Error) -> EtcherError {
-    let code = match err.kind() {
-        nusb::ErrorKind::Unsupported => ErrorCode::Unsupported,
-        nusb::ErrorKind::PermissionDenied => ErrorCode::Precondition,
-        nusb::ErrorKind::Disconnected => ErrorCode::Unplugged,
-        _ => ErrorCode::Io,
+    #[cfg(windows)]
+    let already_open = err.os_error() == Some(WINDOWS_ACCESS_DENIED);
+    #[cfg(not(windows))]
+    let already_open = false;
+
+    let code = if already_open {
+        ErrorCode::Precondition
+    } else {
+        match err.kind() {
+            nusb::ErrorKind::Unsupported => ErrorCode::Unsupported,
+            nusb::ErrorKind::PermissionDenied => ErrorCode::Precondition,
+            nusb::ErrorKind::Disconnected => ErrorCode::Unplugged,
+            _ => ErrorCode::Io,
+        }
     };
-    let hint = match err.kind() {
-        nusb::ErrorKind::Unsupported => {
-            " — on Windows, this Raspberry Pi device has no WinUSB driver bound to it yet; usbboot needs one installed first"
+    let hint = if already_open {
+        " — on Windows, with the right driver already bound this means another program has the device open (WinUSB allows only one) or security software is blocking raw USB access. Seen so far: LED-controller software such as NovaStar NovaLCT, Malwarebytes' real-time protection, rpiboot, Zadig, or a previous etcher run — close or pause it, then unplug/replug the Compute Module"
+    } else {
+        match err.kind() {
+            nusb::ErrorKind::Unsupported => {
+                " — on Windows, this Raspberry Pi device has no WinUSB driver bound to it yet; usbboot needs one installed first"
+            }
+            nusb::ErrorKind::PermissionDenied => {
+                " — on Linux, this usually means no udev rule grants unprivileged access to this device; run as root, or add one"
+            }
+            _ => "",
         }
-        nusb::ErrorKind::PermissionDenied => {
-            " — on Linux, this usually means no udev rule grants unprivileged access to this device; run as root, or add one"
-        }
-        _ => "",
     };
     EtcherError::new(code, format!("{context}: {err}{hint}"))
 }

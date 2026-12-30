@@ -12,7 +12,7 @@ use etcher_core::{CancelToken, ErrorCode, EtcherError, Result};
 use nusb::MaybeFuture;
 
 use crate::blobs::BlobSet;
-use crate::devices::{SERIAL_BOOT_ROM, SERIAL_SECOND_STAGE};
+use crate::devices::{SERIAL_BOOT_ROM, is_second_stage_serial};
 use crate::protocol::{Blobs, file_server, push_second_stage};
 use crate::scan::{self, CmDevice};
 use crate::transport::{NusbTransport, open_err};
@@ -39,7 +39,11 @@ pub enum BootState {
     Done,
 }
 
-const REATTACH_TIMEOUT: Duration = Duration::from_secs(10);
+/// Generous enough to cover macOS's "Allow accessory to connect" prompt
+/// (Ventura+, System Settings → Privacy & Security), which blocks the
+/// device from enumerating until a human clicks it — far longer than any
+/// reattach takes on its own.
+const REATTACH_TIMEOUT: Duration = Duration::from_secs(60);
 const REATTACH_POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// `node-raspberrypi-usbboot`'s own fixed retry delay for a transient
 /// file-request read error.
@@ -74,7 +78,13 @@ pub fn boot(
     cancel.check()?;
     on_progress(BootState::PushingSecondStage);
     {
-        let nusb_device = open(&device.info)?;
+        let info = device.info.as_ref().ok_or_else(|| {
+            EtcherError::new(
+                ErrorCode::Unsupported,
+                "this Raspberry Pi device has no WinUSB driver bound to it yet; usbboot needs one installed first",
+            )
+        })?;
+        let nusb_device = open(info)?;
         let serial = nusb_device
             .device_descriptor()
             .serial_number_string_index()
@@ -117,9 +127,9 @@ fn open(info: &nusb::DeviceInfo) -> Result<nusb::Device> {
 }
 
 /// Polls [`scan::scan`] for a device at `port_key` that has reattached
-/// running its second-stage loader (`iSerialNumber ==
-/// SERIAL_SECOND_STAGE`) — not merely a device at that port, which could
-/// still be the pre-reboot enumeration caught mid-detach.
+/// running its second-stage loader ([`is_second_stage_serial`]) — not
+/// merely a device at that port, which could still be the pre-reboot
+/// enumeration caught mid-detach.
 fn wait_for_reattach(port_key: &str, cancel: &CancelToken) -> Result<nusb::DeviceInfo> {
     let deadline = Instant::now() + REATTACH_TIMEOUT;
     loop {
@@ -128,19 +138,39 @@ fn wait_for_reattach(port_key: &str, cancel: &CancelToken) -> Result<nusb::Devic
             if candidate.port_key != port_key {
                 continue;
             }
-            if let Ok(dev) = open(&candidate.info)
-                && dev
-                    .device_descriptor()
-                    .serial_number_string_index()
-                    .is_some_and(|i| i.get() == SERIAL_SECOND_STAGE)
-            {
-                return Ok(candidate.info);
+            // Seen only through the driverless scan: nothing to open yet
+            // (Windows may still be binding the driver to this enumeration).
+            let Some(info) = candidate.info else {
+                continue;
+            };
+            match open(&info) {
+                Ok(dev) => {
+                    let serial = dev
+                        .device_descriptor()
+                        .serial_number_string_index()
+                        .map(|i| i.get());
+                    tracing::debug!(
+                        port_key = %candidate.port_key,
+                        ?serial,
+                        "usbboot: candidate seen while waiting for reattach"
+                    );
+                    if is_second_stage_serial(serial) {
+                        return Ok(info);
+                    }
+                }
+                Err(err) => tracing::debug!(
+                    port_key = %candidate.port_key,
+                    error = %err.message,
+                    "usbboot: failed to open candidate while waiting for reattach"
+                ),
             }
         }
         if Instant::now() >= deadline {
             return Err(EtcherError::new(
                 ErrorCode::Unplugged,
-                "device did not reattach running its second-stage loader",
+                "device did not reattach running its second-stage loader \
+                 (on macOS, check for an \"Allow accessory to connect\" prompt — \
+                 it blocks reattachment until approved; run with -vv for details)",
             ));
         }
         sleep(REATTACH_POLL_INTERVAL);

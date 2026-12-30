@@ -34,7 +34,11 @@ use serde::Serialize;
 
 pub use etcher_usbboot::Soc;
 
-const DRIVE_APPEAR_TIMEOUT: Duration = Duration::from_secs(30);
+/// Generous enough to cover macOS's "Allow accessory to connect" prompt
+/// (Ventura+): the mass-storage reattach is another new USB identity, so
+/// it can trigger a second such prompt, same as the second-stage reattach
+/// `etcher_usbboot::boot` waits through.
+const DRIVE_APPEAR_TIMEOUT: Duration = Duration::from_secs(60);
 const DRIVE_APPEAR_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Prefix a `--to`/`--from` argument uses to name a bare Compute Module by
@@ -103,22 +107,8 @@ pub fn list_entries() -> Vec<UsbbootEntry> {
     }
 }
 
-/// Boots the Compute Module at `port_key` into mass-storage mode and
-/// returns the real drive path it becomes. `events`, if given, gets a
-/// "Booting" [`Stage`] (its `bytes_done`/`bytes_total` double as the
-/// underlying step count/last step, since usbboot's own progress is
-/// step-counted, not byte-counted — see `etcher_usbboot::boot`'s doc).
-pub fn boot_and_resolve(
-    port_key: &str,
-    events: Option<&Arc<dyn EventSink>>,
-    cancel: &CancelToken,
-) -> Result<PathBuf> {
-    let before: HashSet<String> = etcher_drives::list()?
-        .into_iter()
-        .map(|d| d.device)
-        .collect();
-
-    let device = etcher_usbboot::scan()?
+fn find_device(port_key: &str) -> Result<etcher_usbboot::CmDevice> {
+    etcher_usbboot::scan()?
         .into_iter()
         .find(|d| d.port_key == port_key)
         .ok_or_else(|| {
@@ -126,7 +116,150 @@ pub fn boot_and_resolve(
                 ErrorCode::InvalidDestination,
                 format!("no Raspberry Pi device detected at usbboot port {port_key}"),
             )
-        })?;
+        })
+}
+
+/// What `install-usbboot-driver --result-file` writes, for
+/// [`install_driver_elevated`] to read back.
+#[cfg(windows)]
+#[derive(Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallResult {
+    Ok(crate::InstallUsbbootDriverOutput),
+    Err(EtcherError),
+}
+
+#[cfg(windows)]
+impl From<&Result<crate::InstallUsbbootDriverOutput>> for InstallResult {
+    fn from(result: &Result<crate::InstallUsbbootDriverOutput>) -> Self {
+        match result {
+            Ok(output) => InstallResult::Ok(crate::InstallUsbbootDriverOutput {
+                reboot_needed: output.reboot_needed,
+            }),
+            Err(err) => InstallResult::Err(err.clone()),
+        }
+    }
+}
+
+/// Relaunches this executable elevated as `install-usbboot-driver`, waits
+/// for it, and turns its result file into this process's own result. A
+/// reboot Windows asks for is an error here: booting can't go on until it
+/// happens.
+#[cfg(windows)]
+fn install_driver_elevated() -> Result<()> {
+    let exe =
+        std::env::current_exe().map_err(|e| EtcherError::io("finding the etcher executable", e))?;
+    let result_file = std::env::temp_dir().join(format!(
+        "etcher-usbboot-install-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let args = vec![
+        "install-usbboot-driver".to_string(),
+        "--result-file".to_string(),
+        result_file.display().to_string(),
+    ];
+    let code = crate::elevate::run_elevated_and_wait(&exe, &args)?;
+    let text = std::fs::read_to_string(&result_file);
+    let _ = std::fs::remove_file(&result_file);
+    let result: Option<InstallResult> = text.ok().and_then(|t| serde_json::from_str(&t).ok());
+    match result {
+        Some(InstallResult::Ok(output)) if output.reboot_needed => Err(EtcherError::new(
+            ErrorCode::Precondition,
+            "the WinUSB driver was installed, but Windows needs a reboot before this \
+             Raspberry Pi device can be booted",
+        )),
+        Some(InstallResult::Ok(_)) => Ok(()),
+        Some(InstallResult::Err(err)) => Err(EtcherError::new(
+            err.code,
+            format!("installing the WinUSB driver: {}", err.message),
+        )),
+        None => Err(EtcherError::new(
+            ErrorCode::Io,
+            format!("installing the WinUSB driver failed (exit code {code}, no result reported)"),
+        )),
+    }
+}
+
+/// Installing the driver makes Windows re-enumerate the device (a new
+/// enumeration at the same port, as `CmDevice::port_key` documents), so
+/// the `CmDevice` found before the install is stale: wait for the one at
+/// `port_key` to come back with the driver bound.
+#[cfg(windows)]
+fn wait_for_driver(port_key: &str, cancel: &CancelToken) -> Result<etcher_usbboot::CmDevice> {
+    const TIMEOUT: Duration = Duration::from_secs(15);
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        cancel.check()?;
+        if let Some(device) = etcher_usbboot::scan()?
+            .into_iter()
+            .find(|d| d.port_key == port_key && !d.needs_driver())
+        {
+            return Ok(device);
+        }
+        if Instant::now() >= deadline {
+            return Err(EtcherError::new(
+                ErrorCode::Precondition,
+                "the WinUSB driver was installed, but Windows has not bound it to this \
+                 Raspberry Pi device; unplug and replug it, then try again",
+            ));
+        }
+        sleep(DRIVE_APPEAR_POLL_INTERVAL);
+    }
+}
+
+/// Boots the Compute Module at `port_key` into mass-storage mode and
+/// returns the real drive path it becomes. `events`, if given, gets a
+/// "Booting" [`Stage`] (its `bytes_done`/`bytes_total` double as the
+/// underlying step count/last step, since usbboot's own progress is
+/// step-counted, not byte-counted — see `etcher_usbboot::boot`'s doc).
+///
+/// `allow_driver_install`: on Windows, when no WinUSB driver is bound to
+/// the device yet, whether to install one first — an elevated relaunch of
+/// `etcher install-usbboot-driver`, so a UAC prompt. Pass `true` only for
+/// an explicit user action (the `usbboot`/`flash`/`clone` commands, the
+/// GUI's "Boot" link), never for anything that fires on its own (the GUI's
+/// `--auto-boot-usbboot`), so that prompt never appears unasked. With
+/// `false`, a missing driver is a clear [`ErrorCode::Precondition`] error
+/// instead. Ignored elsewhere.
+pub fn boot_and_resolve(
+    port_key: &str,
+    events: Option<&Arc<dyn EventSink>>,
+    cancel: &CancelToken,
+    allow_driver_install: bool,
+) -> Result<PathBuf> {
+    let before: HashSet<String> = etcher_drives::list()?
+        .into_iter()
+        .map(|d| d.device)
+        .collect();
+
+    let device = find_device(port_key)?;
+    #[cfg(windows)]
+    let device = if device.needs_driver() {
+        if !allow_driver_install {
+            return Err(EtcherError::new(
+                ErrorCode::Precondition,
+                "this Raspberry Pi device has no WinUSB driver yet; boot it explicitly \
+                 (the \"Boot\" link, or `etcher usbboot --to ...`) to install one",
+            ));
+        }
+        if !etcher_usbboot::bundled_driver_available() {
+            return Err(EtcherError::new(
+                ErrorCode::Unsupported,
+                "this build has no signed usbboot driver package to install (a local \
+                 development build, not a release)",
+            ));
+        }
+        install_driver_elevated()?;
+        wait_for_driver(port_key, cancel)?
+    } else {
+        device
+    };
+    #[cfg(not(windows))]
+    let _ = allow_driver_install;
 
     let mut stage = Stage::new("usbboot", "Booting");
     stage.state = StageState::Active;
@@ -169,7 +302,9 @@ pub fn boot_and_resolve(
             [] => {
                 return Err(EtcherError::new(
                     ErrorCode::Unplugged,
-                    "usbboot finished but no new drive appeared",
+                    "usbboot finished but no new drive appeared \
+                     (on macOS, check for an \"Allow accessory to connect\" prompt — \
+                     it blocks the drive from appearing until approved)",
                 ));
             }
             many => {

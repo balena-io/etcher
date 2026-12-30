@@ -106,6 +106,24 @@
 //! placeholder instead — flagged in its own doc comment as something to
 //! approve or edit, not an attempt at parity.
 //!
+//! **Compute Module boot (2026-12-25).** A bare Raspberry Pi Compute
+//! Module waiting in USB boot ROM mode (`crate::usbboot`, already wired
+//! into the CLI's `drives list`/`usbboot` subcommands, and the TUI) now
+//! shows up as an extra, display-only row in the flash target picker too
+//! — never in clone's source/destination pickers, since it isn't a drive
+//! yet. It's never itself selectable as a flash target (per the user's
+//! direct instruction, 2026-12-25: booting and flashing are two separate
+//! steps, not one bundled together) — the row's own "Boot" link
+//! (`boot_usbboot_row`) is the only way to act on it, independent of
+//! flashing anything. Once it reattaches as a real drive, it disappears
+//! from this row and shows up as an ordinary, selectable one, same as any
+//! drive plugged in fresh. `--auto-boot-usbboot` (`App::new`) does the
+//! same boot automatically, with no click needed, the moment a supported
+//! one is seen. An unsupported SoC (no boot profile yet — see
+//! `etcher_usbboot::Soc::profile`'s doc) is shown with no "Boot" link at
+//! all, same reasoning as a disabled real-drive row: visible so it's
+//! clear *why* nothing can be done with it, not hidden outright.
+//!
 //! This version wires steps 1 and 2 (image metadata, drive list, including
 //! Etcher's own multi-select drive picker) to the same library calls the
 //! CLI and terminal UI use, and flashing too, two different ways depending
@@ -144,7 +162,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use eframe::egui;
-use etcher_core::{CancelToken, Event, Result};
+use etcher_core::{CancelToken, Event, Result, Stage};
 use etcher_drives::{AssessedDrive, Drive, ImageRequirements, Status};
 use etcher_flash::{FlashOptions, Target};
 use etcher_image::{Image, SourceInput, SourceMetadata};
@@ -246,6 +264,24 @@ enum Msg {
         result: Box<Result<(etcher_image::StreamingDownload, SourceMetadata)>>,
     },
     Drives(Result<Vec<Drive>>),
+    /// A bare Compute Module currently waiting in USB boot ROM mode, polled
+    /// alongside `Drives` — see `crate::usbboot::list_entries`.
+    UsbbootEntries(Vec<crate::usbboot::UsbbootEntry>),
+    /// `boot_usbboot_row`'s own progress for one row's "Boot" link/spinner
+    /// — keyed by usbboot id, since more than one Compute Module could be
+    /// booting at once, each independent of whatever `self.phase` is
+    /// doing (an unrelated flash of a different drive can run at the same
+    /// time).
+    UsbbootRowStage(String, Stage),
+    /// `boot_usbboot_row`'s background thread finished: `Ok` means the
+    /// Compute Module is now a real drive (the next `Drives`/
+    /// `UsbbootEntries` poll already reflects that on its own) — if that
+    /// id was already selected as a flash target, carries the selection
+    /// over to the real device path so it isn't silently dropped once the
+    /// usbboot entry disappears. `Err` surfaces as a dismissible
+    /// `Modal::Alert`, not a fatal `Phase::Failed`: no flash was ever in
+    /// progress.
+    UsbbootRowDone(String, Result<String>),
     Flash(Event),
     /// The elevated-helper path only (Linux/Windows): the helper process
     /// has been started (graphically authorized), for the Cancel button.
@@ -432,6 +468,39 @@ pub struct App {
     /// exists, and cleared once the download's metadata arrives.
     download_cancel: Option<CancelToken>,
     drives: Option<Result<Vec<Drive>>>,
+    /// Bare Compute Modules currently waiting in USB boot ROM mode —
+    /// polled alongside `drives`, shown as extra rows in the flash target
+    /// picker (`DrivePickerPurpose::FlashTarget` only; a Compute Module
+    /// isn't a drive yet, so it's never a clone candidate). An entry's
+    /// `id` (already `usbboot:`-prefixed by `crate::usbboot::target_id`)
+    /// is what identifies one in `booting_usbboot` and `auto_boot_attempted`
+    /// below — never in `selected_drives`/`pending`, unlike a real drive's
+    /// `device` path: a bare Compute Module is never itself a flash target
+    /// (see the module doc's "Compute Module boot" note).
+    usbboot_entries: Vec<crate::usbboot::UsbbootEntry>,
+    /// Compute Modules currently being booted (`boot_usbboot_row`, from
+    /// the drive picker's own "Boot" link or `auto_boot_usbboot`): `(usbboot
+    /// id, status label, SoC label)`. An id present here disables its
+    /// row's "Boot" link and shows a spinner/status instead — and, per the
+    /// user's direct instruction (2026-12-25), keeps that row on screen as
+    /// a synthetic entry (the `soc` label) for as long as it's booting,
+    /// even through the stretch where the real device has disconnected to
+    /// reattach and so briefly isn't in `usbboot_entries` *or* any real
+    /// drive list at all (see `render_drive_picker`'s own row-building for
+    /// where the two are merged).
+    booting_usbboot: Vec<(String, String, String)>,
+    /// Ids `boot_usbboot_row` has already been triggered for, by
+    /// `auto_boot_usbboot`, since they last disappeared from
+    /// `usbboot_entries` — so a failed auto-boot doesn't retry in a tight
+    /// poll-interval loop; pruned (allowing a retry) once the id is gone
+    /// from `usbboot_entries` for at least one poll, i.e. actually
+    /// unplugged (or booted successfully, which removes it the same way).
+    auto_boot_attempted: Vec<String>,
+    /// Set from the `--auto-boot-usbboot` CLI flag (`App::new`): boot a
+    /// detected, supported Compute Module as soon as it's seen, with no
+    /// "Boot" click needed. See the module doc's "Compute Module flash
+    /// targets" note.
+    auto_boot_usbboot: bool,
     assessed: Vec<AssessedDrive>,
     selected_drives: Vec<String>,
     modal: Modal,
@@ -505,6 +574,10 @@ impl App {
             download_cancel: None,
             download_generation: 0,
             drives: None,
+            usbboot_entries: Vec::new(),
+            booting_usbboot: Vec::new(),
+            auto_boot_attempted: Vec::new(),
+            auto_boot_usbboot: false,
             assessed: Vec::new(),
             selected_drives: Vec::new(),
             modal: Modal::None,
@@ -522,12 +595,18 @@ impl App {
         }
     }
 
-    fn new(initial_image: Option<PathBuf>) -> Self {
+    fn new(initial_image: Option<PathBuf>, auto_boot_usbboot: bool) -> Self {
         let (tx, rx) = mpsc::channel();
         let poll_tx = tx.clone();
         std::thread::spawn(move || {
             loop {
                 if poll_tx.send(Msg::Drives(etcher_drives::list())).is_err() {
+                    return;
+                }
+                if poll_tx
+                    .send(Msg::UsbbootEntries(crate::usbboot::list_entries()))
+                    .is_err()
+                {
                     return;
                 }
                 std::thread::sleep(DRIVE_POLL);
@@ -541,6 +620,7 @@ impl App {
             }
         });
         let mut app = Self::bare(tx, rx);
+        app.auto_boot_usbboot = auto_boot_usbboot;
         if let Some(path) = initial_image {
             app.open_image(path);
         }
@@ -652,7 +732,8 @@ impl App {
             .as_ref()
             .map(|s| ImageRequirements::new(&s.path, &s.metadata));
         self.assessed = etcher_drives::assess(drives, requirements.as_ref());
-        // Drop selections that are no longer there, or no longer suit the image.
+        // Drop selections that are no longer there, or no longer suit the
+        // image.
         self.selected_drives.retain(|device| {
             self.assessed
                 .iter()
@@ -729,6 +810,34 @@ impl App {
                     }
                 }
                 Msg::Drives(drives) => self.drives = Some(drives),
+                Msg::UsbbootEntries(entries) => {
+                    if self.auto_boot_usbboot {
+                        self.auto_boot_attempted
+                            .retain(|id| entries.iter().any(|e| e.id == *id));
+                        for entry in &entries {
+                            if entry.supported
+                                && !self.auto_boot_attempted.contains(&entry.id)
+                                && !self.booting_usbboot.iter().any(|(i, _, _)| *i == entry.id)
+                            {
+                                self.auto_boot_attempted.push(entry.id.clone());
+                                self.boot_usbboot_row(entry.id.clone(), entry.soc.clone(), false);
+                            }
+                        }
+                    }
+                    self.usbboot_entries = entries;
+                }
+                Msg::UsbbootRowStage(id, stage) => {
+                    if let Some(entry) = self.booting_usbboot.iter_mut().find(|(i, _, _)| *i == id)
+                    {
+                        entry.1 = usbboot_stage_label(&stage);
+                    }
+                }
+                Msg::UsbbootRowDone(id, result) => {
+                    self.booting_usbboot.retain(|(i, _, _)| *i != id);
+                    if let Err(error) = result {
+                        self.modal = Modal::Alert(error.message);
+                    }
+                }
                 Msg::Flash(event) => self.on_flash_event(event),
                 Msg::FlashHandle(handle) => self.elevated = Some(handle),
                 Msg::FlashConnected => {
@@ -862,6 +971,49 @@ impl App {
             let devices = drives.iter().map(|d| d.drive.device.clone()).collect();
             self.begin_flash(devices, allow_system);
         }
+    }
+
+    /// Boots one Compute Module right away — the drive picker's own "Boot"
+    /// link, and `auto_boot_usbboot`'s own trigger — entirely independent
+    /// of flashing anything: a bare Compute Module is never itself a flash
+    /// target (see the module doc's "Compute Module boot" note), so this
+    /// has no `begin_flash` to hand off to once it finishes. Once it
+    /// reattaches as a real drive, the next `Drives` poll already picks it
+    /// up as an ordinary, selectable one — nothing further to do here. A
+    /// no-op if `id` is already being booted, or isn't a `usbboot:` id.
+    ///
+    /// `user_initiated`: true for the "Boot" link, false for
+    /// `auto_boot_usbboot`. Only a user-initiated boot may install a missing
+    /// Windows WinUSB driver (a UAC prompt) — see
+    /// `crate::usbboot::boot_and_resolve`.
+    fn boot_usbboot_row(&mut self, id: String, soc: String, user_initiated: bool) {
+        if self.booting_usbboot.iter().any(|(i, _, _)| *i == id) {
+            return;
+        }
+        let Some(port_key) = crate::usbboot::parse_target(&id) else {
+            return;
+        };
+        let port_key = port_key.to_string();
+        self.booting_usbboot
+            .push((id.clone(), "Booting…".to_string(), soc));
+        let cancel = CancelToken::new();
+        let tx = self.tx.clone();
+        let result_id = id.clone();
+        std::thread::spawn(move || {
+            let sink: Arc<dyn etcher_core::EventSink> = {
+                let tx = tx.clone();
+                let id = id.clone();
+                Arc::new(move |event: Event| {
+                    if let Event::StageChanged(stage) = event {
+                        let _ = tx.send(Msg::UsbbootRowStage(id.clone(), stage));
+                    }
+                })
+            };
+            let result =
+                crate::usbboot::boot_and_resolve(&port_key, Some(&sink), &cancel, user_initiated)
+                    .map(|path| path.display().to_string());
+            let _ = tx.send(Msg::UsbbootRowDone(result_id, result));
+        });
     }
 
     /// Spawns the write: `OpenDrives::open` + `etcher_flash::flash`, same
@@ -1420,8 +1572,17 @@ impl eframe::App for App {
         self.render_alert(ui.ctx());
         // A running flash emits progress on its own schedule; repaint often
         // enough that the bar/percentage (or the Authorising spinner) look
-        // live.
-        if matches!(self.phase, Phase::Running { .. } | Phase::Authorising) {
+        // live. `booting_usbboot`'s own spinner/status needs the same
+        // treatment — it isn't tied to `self.phase` at all (see that
+        // field's doc), so without this, its background thread's
+        // `Msg::UsbbootRowStage`/`UsbbootRowDone` sat unseen until the next
+        // *unrelated* repaint (a mouse move, say) — per the user's direct
+        // instruction (2026-12-25): the spinner should visibly stay up the
+        // whole time a Compute Module is booting, not just whenever the
+        // window happens to redraw anyway.
+        if matches!(self.phase, Phase::Running { .. } | Phase::Authorising)
+            || !self.booting_usbboot.is_empty()
+        {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
     }
@@ -2510,6 +2671,48 @@ impl App {
         let mut show_system = self.show_system_in_picker;
         let mut confirm = false;
         let mut cancel = false;
+        // Set when a usbboot row's own "Boot" link is clicked — applied to
+        // `self` after the whole modal closure below ends, same reason
+        // `confirm`/`cancel` are plain local flags rather than touching
+        // `self` directly from inside it (the closure doesn't capture
+        // `self` at all otherwise).
+        let mut clicked_boot: Option<String> = None;
+
+        // A bare Compute Module isn't a drive yet (no `AssessedDrive`), so
+        // it's never a clone candidate — only flash's own multi-select
+        // picker shows it, as extra display-only rows below the ordinary
+        // drive table (never selectable — see the module doc's "Compute
+        // Module boot" note). `usbboot_entries` alone would drop a row the
+        // moment the real device briefly vanishes from USB enumeration
+        // mid-boot (disconnecting to reattach, possibly more than once —
+        // see `etcher_usbboot::boot`'s own doc); per the user's direct
+        // instruction (2026-12-25), the spinner needs to stay up through
+        // that whole stretch, so a `booting_usbboot` id not currently in
+        // `usbboot_entries` still gets a synthetic row here, built from
+        // its own remembered SoC label.
+        let usbboot_rows: Vec<(String, String, bool, Option<String>)> =
+            if matches!(purpose, DrivePickerPurpose::FlashTarget) {
+                let mut rows: Vec<(String, String, bool, Option<String>)> = self
+                    .usbboot_entries
+                    .iter()
+                    .map(|e| {
+                        let booting = self
+                            .booting_usbboot
+                            .iter()
+                            .find(|(i, _, _)| *i == e.id)
+                            .map(|(_, label, _)| label.clone());
+                        (e.id.clone(), e.soc.clone(), e.supported, booting)
+                    })
+                    .collect();
+                for (id, label, soc) in &self.booting_usbboot {
+                    if !rows.iter().any(|(i, ..)| i == id) {
+                        rows.push((id.clone(), soc.clone(), true, Some(label.clone())));
+                    }
+                }
+                rows
+            } else {
+                Vec::new()
+            };
 
         // `!hasAvailableDrives()` (`drive-selector.tsx`): the *true* empty
         // state is zero drives detected at all, not zero currently
@@ -2518,7 +2721,7 @@ impl App {
         // Never true for a clone destination: the "Save to a file" row
         // means there's always at least one valid item in the list, even
         // with zero real drives.
-        let truly_empty = assessed.is_empty() && !show_file_option;
+        let truly_empty = assessed.is_empty() && !show_file_option && usbboot_rows.is_empty();
 
         // Near-fullscreen, same as every other modal here: a real
         // screenshot (2026-12-08) shows this one filling the window edge to
@@ -2891,6 +3094,67 @@ impl App {
                                 ui.end_row();
                             }
 
+                            // A bare Compute Module waiting in USB boot ROM
+                            // mode: no `AssessedDrive`, so its own small
+                            // row shape (same `Grid`), but — per the
+                            // user's direct instruction (2026-12-25) —
+                            // never selectable, unlike every other row
+                            // here: booting and flashing are two separate
+                            // steps, not one bundled together, so there's
+                            // no checkbox/row-click toggle at all, only
+                            // the badge cell's own "Boot" link. An
+                            // unsupported SoC (`etcher_usbboot` has no
+                            // boot profile for it yet — see
+                            // `Soc::profile`'s doc) gets no "Boot" link
+                            // either, same reasoning as a disabled real
+                            // drive: visible so it's clear *why*, not
+                            // hidden outright.
+                            for (id, soc, supported, booting_label) in &usbboot_rows {
+                                grid_cell_fixed(ui, checkbox_w, &format!("usbboot_checkbox:{id}"), |ui| {
+                                    drive_checkbox(ui, false, false);
+                                });
+                                grid_cell_fixed(ui, name_w, &format!("usbboot_name:{id}"), |ui| {
+                                    ui.colored_label(DRIVE_TABLE_TEXT, format!("Compute Module ({soc})"));
+                                });
+                                grid_cell_fixed(ui, size_w, &format!("usbboot_size:{id}"), |_ui| {});
+                                grid_cell_fixed(ui, location_w, &format!("usbboot_location:{id}"), |ui| {
+                                    ui.colored_label(DRIVE_TABLE_TEXT, "USB boot ROM mode");
+                                });
+                                let can_boot = *supported && booting_label.is_none();
+                                // Same reason every other cell here reads
+                                // `grid_cell_fixed`'s own returned response
+                                // rather than an inner widget's: its
+                                // trailing whole-cell `ui.interact` is drawn
+                                // *after* `add_contents`, so it — not the
+                                // "Boot" text itself — is what actually
+                                // receives the click; reading `ui.link(...)
+                                // .clicked()` directly inside never fires.
+                                let badge_resp =
+                                    grid_cell_fixed(ui, badge_w, &format!("usbboot_badge:{id}"), |ui| {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if !supported {
+                                                    ui.colored_label(
+                                                        egui::Color32::from_rgb(0x8f, 0x92, 0x97),
+                                                        "Unsupported",
+                                                    );
+                                                } else if let Some(label) = booting_label {
+                                                    ui.colored_label(palette::WARNING, label);
+                                                    ui.add(egui::widgets::Spinner::new().size(14.0));
+                                                } else {
+                                                    ui.colored_label(palette::LINK, "Boot");
+                                                }
+                                            },
+                                        );
+                                    });
+                                hand_cursor_if(ui, can_boot && badge_resp.hovered());
+                                if can_boot && badge_resp.clicked() {
+                                    clicked_boot = Some(id.clone());
+                                }
+                                ui.end_row();
+                            }
+
                             // The "Save to a file" pseudo-row: Etcher has no
                             // real drive this could be, so it isn't an
                             // `AssessedDrive` at all — just one more row in
@@ -3027,6 +3291,11 @@ impl App {
             });
 
         self.show_system_in_picker = show_system;
+        if let Some(id) = clicked_boot
+            && let Some((_, soc, ..)) = usbboot_rows.iter().find(|(i, ..)| *i == id)
+        {
+            self.boot_usbboot_row(id, soc.clone(), true);
+        }
         if confirm {
             match purpose {
                 DrivePickerPurpose::FlashTarget => {
@@ -3275,6 +3544,18 @@ fn header_cell(ui: &mut egui::Ui, label: &str) {
 /// itself. Callers that don't care just ignore it, same as every other
 /// `Response`-returning call in this file that's drawn for its side
 /// effects alone.
+/// Turns one `usbboot::boot_and_resolve` progress callback into a short
+/// status line: the stage's own title, plus a step fraction once file
+/// serving starts (`bytes_done`/`bytes_total` double as the step count —
+/// see `boot_and_resolve`'s doc). Before that (pushing the second-stage
+/// loader, waiting for reattach) neither is set yet, so it's just the title.
+fn usbboot_stage_label(stage: &Stage) -> String {
+    match (stage.bytes_done, stage.bytes_total) {
+        (Some(done), Some(total)) => format!("{} ({done}/{total})", stage.title),
+        _ => format!("{}…", stage.title),
+    }
+}
+
 fn grid_cell_fixed(
     ui: &mut egui::Ui,
     width: f32,
@@ -4765,7 +5046,7 @@ pub fn has_started() -> bool {
 /// Opens the GUI window. `image`: start with this file already selected.
 /// 800×480, not resizable — Etcher's own fixed size (`settings.ts`'s
 /// `DEFAULT_WIDTH`/`DEFAULT_HEIGHT`), confirmed from a real build.
-pub fn run(image: Option<PathBuf>) -> Result<Exit> {
+pub fn run(image: Option<PathBuf>, auto_boot_usbboot: bool) -> Result<Exit> {
     #[cfg(windows)]
     free_own_console();
     STARTED.store(false, Ordering::Relaxed);
@@ -4798,7 +5079,7 @@ pub fn run(image: Option<PathBuf>) -> Result<Exit> {
     eframe::run_native(
         "Etcher",
         options,
-        Box::new(move |cc| Ok(Box::new(build_app(cc, image)))),
+        Box::new(move |cc| Ok(Box::new(build_app(cc, image, auto_boot_usbboot)))),
     )
     .map_err(|e| etcher_core::EtcherError::new(etcher_core::ErrorCode::Io, e.to_string()))?;
     Ok(Exit::Success)
@@ -4839,14 +5120,18 @@ fn free_own_console() {
 /// shared with `pixel_tests.rs`'s `egui_kittest::Harness::build_eframe` so a
 /// pixel snapshot measures text/colors exactly as the real window would —
 /// `cargo test`'s own harness never calls `run`'s closure otherwise.
-fn build_app(cc: &eframe::CreationContext<'_>, image: Option<PathBuf>) -> App {
+fn build_app(
+    cc: &eframe::CreationContext<'_>,
+    image: Option<PathBuf>,
+    auto_boot_usbboot: bool,
+) -> App {
     apply_visuals(&cc.egui_ctx);
     install_fonts(&cc.egui_ctx);
     // The SVG loader behind every `egui::include_image!(...svg)` call in
     // this module (real Etcher/FontAwesome assets) — without it they'd
     // fail to rasterize at all.
     egui_extras::install_image_loaders(&cc.egui_ctx);
-    App::new(image)
+    App::new(image, auto_boot_usbboot)
 }
 
 #[cfg(test)]
@@ -4907,7 +5192,7 @@ mod layout_tests {
     }
 
     fn done_app() -> App {
-        let mut app = App::new(None);
+        let mut app = App::new(None, false);
         app.image = Some(SelectedImage {
             path: PathBuf::from("etcher-test.img"),
             metadata: SourceMetadata {

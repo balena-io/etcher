@@ -237,6 +237,55 @@ fn pkexec_spawn(program: &Path, args: &[String]) -> Result<Elevated> {
     }
 }
 
+/// Runs `program` with `args` through the UAC prompt and blocks until it
+/// exits, returning its exit code — unlike [`runas_spawn`], which returns
+/// as soon as the process starts. For one-shot elevated jobs (the usbboot
+/// driver install) whose outcome the caller needs before it can go on.
+/// The elevated process has no console shared with this one, so anything
+/// richer than an exit code has to come back some other way (a result
+/// file, see `install-usbboot-driver --result-file`). Already elevated:
+/// runs it directly, still waiting for it.
+#[cfg(all(windows, feature = "usbboot"))]
+pub fn run_elevated_and_wait(program: &Path, args: &[String]) -> Result<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, INFINITE, WaitForSingleObject,
+    };
+
+    if etcher_drives::is_elevated() {
+        let status = std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|e| EtcherError::io(format!("running {}", program.display()), e))?;
+        return Ok(status.code().unwrap_or(1) as u32);
+    }
+    let Elevated::Windows(handle) = runas_spawn(program, args)? else {
+        unreachable!("runas_spawn only returns Elevated::Windows");
+    };
+    let raw = handle.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+    // SAFETY: `raw` is a valid process handle owned by `handle`, which
+    // outlives both calls.
+    if unsafe { WaitForSingleObject(raw, INFINITE) } != WAIT_OBJECT_0 {
+        return Err(EtcherError::io(
+            "waiting for the elevated process",
+            std::io::Error::last_os_error(),
+        ));
+    }
+    let mut code = 0u32;
+    // SAFETY: as above; `code` is a valid out-pointer.
+    if unsafe { GetExitCodeProcess(raw, &mut code) } == 0 {
+        return Err(EtcherError::io(
+            "reading the elevated process's exit code",
+            std::io::Error::last_os_error(),
+        ));
+    }
+    Ok(code)
+}
+
 #[cfg(windows)]
 fn runas_spawn(program: &Path, args: &[String]) -> Result<Elevated> {
     use std::os::windows::io::FromRawHandle;

@@ -29,3 +29,11 @@ Etcher requires an available [polkit authentication agent](https://wiki.archlinu
 You can use the Flash with Etcher button on your site or blog, if you have an OS that you want your users to be able to easily flash using Etcher, add the following code where you want to button to be:
 
 `<a href="https://efp.balena.io/open-image-url?imageUrl=<your image URL>"><img src="http://balena.io/flash-with-etcher.png" /></a>`
+
+## Why did Etcher ask for administrator rights to boot my Compute Module on Windows?
+
+The first time you boot a Raspberry Pi Compute Module over USB on Windows,
+Etcher installs the WinUSB driver it needs, which takes one administrator
+prompt. This adds a driver package, signed with balena's own release
+certificate. See [Windows: the usbboot WinUSB driver](windows-usbboot-driver.md)
+for exactly what changes, the security trade-off, and how to remove it.

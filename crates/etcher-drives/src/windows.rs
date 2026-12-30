@@ -238,8 +238,20 @@ pub(crate) fn list() -> Result<Vec<Drive>> {
     let mut drives = Vec::new();
     for n in 0..MAX_DISKS {
         let device = format!(r"\\.\PhysicalDrive{n}");
-        let Ok(handle) = open(&device, 0, 0) else {
-            continue;
+        let handle = match open(&device, 0, 0) {
+            Ok(h) => h,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Expected for most of `0..MAX_DISKS`: disk numbers aren't
+                // contiguous, so this is silent at `debug` (every `drives
+                // list`/GUI poll would otherwise log ~60 of these) and only
+                // shown at `trace`.
+                tracing::trace!("opening {device} failed: {e}");
+                continue;
+            }
+            Err(e) => {
+                tracing::debug!("opening {device} failed: {e}");
+                continue;
+            }
         };
 
         let query = STORAGE_PROPERTY_QUERY {
@@ -266,8 +278,14 @@ pub(crate) fn list() -> Result<Vec<Drive>> {
         .ok()
         .and_then(|_| read_struct::<DISK_GEOMETRY_EX>(&geo_buf));
         let Some(geometry) = geometry else {
+            tracing::debug!("{device}: no geometry (no media, or the IOCTL failed)");
             continue; // No media (e.g. an empty card reader).
         };
+        tracing::debug!(
+            "{device}: size={} descriptor={:?}",
+            geometry.DiskSize,
+            descriptor.is_some()
+        );
         let writable = ioctl(&handle, IOCTL_DISK_IS_WRITABLE, None, &mut []).is_ok();
 
         let (bus, removable, vendor, product) = match &descriptor {

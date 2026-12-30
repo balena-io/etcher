@@ -38,7 +38,11 @@ mod fetch;
 mod protocol;
 mod scan;
 mod transport;
+#[cfg(windows)]
+mod windows_driver;
 
 pub use boot::{BootState, boot};
 pub use devices::{BootProfile, Soc};
 pub use scan::{CmDevice, scan};
+#[cfg(windows)]
+pub use windows_driver::{bundled_driver_available, install_winusb_driver, write_unsigned_catalog};

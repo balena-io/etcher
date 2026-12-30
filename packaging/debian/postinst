@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+# Make the usbboot udev rule take effect immediately, without a reboot or
+# relogin. Best-effort: a missing/failing udevadm must not fail the
+# package install.
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules || true
+    udevadm trigger --subsystem-match=usb || true
+fi
+
+exit 0

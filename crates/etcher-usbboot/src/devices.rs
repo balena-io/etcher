@@ -19,9 +19,21 @@ pub const VENDOR_ID: u16 = 0x0a5c;
 /// 3 here (comment: "cm: 0; cm4: 3").
 pub const SERIAL_BOOT_ROM: [u8; 2] = [0, 3];
 
-/// `iSerialNumber` value a device reports once it has re-enumerated after
-/// loading its second-stage loader, and is now serving file requests.
-pub const SERIAL_SECOND_STAGE: u8 = 1;
+/// Whether `serial` (a device's `iSerialNumber` string descriptor index,
+/// `None` meaning the device has none — treated the same as `0`) means
+/// the device has re-enumerated past boot ROM mode and is now running its
+/// second-stage loader.
+///
+/// Neither upstream source hardcodes the post-second-stage value: `main.c`
+/// only ever tests for [`SERIAL_BOOT_ROM`] (`if serial == 0 || serial == 3:
+/// send bootcode; else: serve files`), and `node-raspberrypi-usbboot`'s own
+/// `attachDevice` is the same shape. Their comments mention `1` as the
+/// value this takes on a CM3/CM1, but that's incidental, not a checked
+/// constant — a CM4 has been observed reattaching with `4` instead. So this
+/// matches upstream's actual logic: anything other than a boot-ROM serial.
+pub fn is_second_stage_serial(serial: Option<u8>) -> bool {
+    !SERIAL_BOOT_ROM.contains(&serial.unwrap_or(0))
+}
 
 /// The SoC a bare boot-ROM-mode device identifies as, by its USB product id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +107,20 @@ pub struct BootProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boot_rom_serials_are_not_second_stage() {
+        assert!(!is_second_stage_serial(Some(0)));
+        assert!(!is_second_stage_serial(Some(3)));
+        assert!(!is_second_stage_serial(None));
+    }
+
+    #[test]
+    fn any_other_serial_is_second_stage_including_a_cm4s_observed_4() {
+        assert!(is_second_stage_serial(Some(1)));
+        assert!(is_second_stage_serial(Some(4)));
+        assert!(is_second_stage_serial(Some(255)));
+    }
 
     #[test]
     fn recognises_every_known_boot_rom_product_id() {

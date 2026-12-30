@@ -26,7 +26,9 @@ tui = ["dep:ratatui", "dep:windows-sys"]
 # `gui` — this is core CLI-parity functionality, same reasoning as why it's
 # not behind an opt-in flag. `--no-default-features` still drops it for a
 # build that wants to stay free of the `nusb`/USB dependency entirely.
-usbboot = ["dep:etcher-usbboot"]
+# `dep:windows-sys`: the UAC prompt for the one-time WinUSB driver install
+# (`elevate::run_elevated_and_wait`), even in a build without `tui`/`gui`.
+usbboot = ["dep:etcher-usbboot", "dep:windows-sys"]
 # `etcher gui`: a native egui window replicating Etcher's look — no Etcher
 # code, but (the user's call, 2026-12-08) real Etcher/FontAwesome icon and
 # font assets, see src/gui/mod.rs's module doc and NOTICE. Shares the TUI's
@@ -151,7 +153,10 @@ extended-description = """
 Flash OS images to SD cards and USB drives, and clone drives to image \
 files. Protects against writing to the wrong drive, verifies every byte \
 written, and skips unallocated space in supported image formats."""
-depends = "$auto, util-linux, policykit-1, libgl1, libegl1, libxkbcommon0, libx11-6, libxcursor1, libxrandr2, libxi6, libwayland-client0"
+depends = "$auto, util-linux, policykit-1 | polkitd, libgl1, libegl1, libxkbcommon0, libx11-6, libxcursor1, libxrandr2, libxi6, libwayland-client0"
+# Runs `udevadm control --reload-rules`/`trigger` after the udev rule
+# below is installed/removed, so it takes effect without a reboot.
+maintainer-scripts = "../../packaging/debian"
 assets = [
     ["target/release/etcher", "usr/bin/etcher", "755"],
     ["../../assets/gui/linux/io.balena.etcher.desktop", "usr/share/applications/io.balena.etcher.desktop", "644"],
@@ -161,6 +166,12 @@ assets = [
     ["../../assets/iconset/128x128.png", "usr/share/icons/hicolor/128x128/apps/io.balena.etcher.png", "644"],
     ["../../assets/iconset/256x256.png", "usr/share/icons/hicolor/256x256/apps/io.balena.etcher.png", "644"],
     ["../../assets/iconset/512x512.png", "usr/share/icons/hicolor/512x512/apps/io.balena.etcher.png", "644"],
+    # Grants unprivileged access to a Raspberry Pi Compute Module's
+    # boot-ROM USB device — see the file itself, and
+    # crates/etcher-usbboot/src/transport.rs's open_err, for why this is
+    # needed at all (no driver to install here, unlike Windows; just a
+    # permission gap without it).
+    ["../../assets/linux/60-balena-etcher-usbboot.rules", "usr/lib/udev/rules.d/60-balena-etcher-usbboot.rules", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -175,7 +186,23 @@ assets = [
     { source = "../../assets/iconset/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/io.balena.etcher.png", mode = "644" },
     { source = "../../assets/iconset/256x256.png", dest = "/usr/share/icons/hicolor/256x256/apps/io.balena.etcher.png", mode = "644" },
     { source = "../../assets/iconset/512x512.png", dest = "/usr/share/icons/hicolor/512x512/apps/io.balena.etcher.png", mode = "644" },
+    # See the .deb assets list above for why this is needed.
+    { source = "../../assets/linux/60-balena-etcher-usbboot.rules", dest = "/usr/lib/udev/rules.d/60-balena-etcher-usbboot.rules", mode = "644" },
 ]
+# Same as the .deb's maintainer scripts: reload/trigger udev so the rule
+# above takes effect without a reboot.
+post_install_script = """
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules || true
+    udevadm trigger --subsystem-match=usb || true
+fi
+"""
+post_uninstall_script = """
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules || true
+    udevadm trigger --subsystem-match=usb || true
+fi
+"""
 # cargo-generate-rpm's own `$auto`-equivalent (`auto-req`) only sees ELF
 # `NEEDED` entries, same dlopen blind spot as `cargo deb`'s `$auto`; listed
 # explicitly for the same reason as `depends` above. RPM package names

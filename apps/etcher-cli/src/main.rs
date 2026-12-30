@@ -99,6 +99,30 @@ enum Command {
         /// Start with this image selected.
         #[arg(long)]
         image: Option<PathBuf>,
+        /// Boot a detected Compute Module into mass-storage mode as soon
+        /// as it's seen, with no "Boot" click needed. Still only once per
+        /// Compute Module (tracked by its usbboot port) until it's
+        /// unplugged and replugged, so a failed boot doesn't retry in a
+        /// tight loop.
+        #[arg(long)]
+        auto_boot_usbboot: bool,
+    },
+    /// Installs the WinUSB driver this build was shipped with, covering
+    /// every known Raspberry Pi boot-ROM device id (internal — triggered by
+    /// `usbboot`/the GUI's
+    /// "Boot" action after they hit the "no WinUSB driver bound" error, via
+    /// an elevated relaunch of this same subcommand; see
+    /// `etcher_usbboot::install_winusb_driver`'s own doc for the full
+    /// picture). Must already run elevated: fails outright otherwise.
+    #[cfg(all(windows, feature = "usbboot"))]
+    #[command(hide = true)]
+    InstallUsbbootDriver {
+        /// Also write the outcome (`{"ok":{"reboot_needed":…}}` or
+        /// `{"err":{…}}`) to this file: the elevated relaunch has no console
+        /// shared with the process that started it, so this is how that
+        /// process learns what happened beyond an exit code.
+        #[arg(long)]
+        result_file: Option<PathBuf>,
     },
     /// Elevated helper started by the terminal UI (internal).
     #[command(hide = true)]
@@ -263,13 +287,20 @@ fn run(cli: &Cli) -> ExitCode {
         Command::Flash(args) => run_flash(args, cli.json),
         #[cfg(feature = "usbboot")]
         Command::Usbboot(args) => run_usbboot(args, cli.json),
+        #[cfg(all(windows, feature = "usbboot"))]
+        Command::InstallUsbbootDriver { result_file } => {
+            run_install_usbboot_driver(cli.json, result_file.as_deref())
+        }
         Command::Clone(args) => run_clone(args, cli.json),
         Command::Schema => schema(),
         Command::Update { yes } => run_update(*yes, cli.json),
         #[cfg(feature = "tui")]
         Command::Tui { image } => tui::run(image.clone(), cli.json),
         #[cfg(feature = "gui")]
-        Command::Gui { image } => gui::run(image.clone()),
+        Command::Gui {
+            image,
+            auto_boot_usbboot,
+        } => gui::run(image.clone(), *auto_boot_usbboot),
         Command::Helper {
             connect,
             token_file,
@@ -322,7 +353,7 @@ fn no_command(cli: &Cli) -> ExitCode {
     #[cfg(feature = "gui")]
     if !cli.json && !linux_has_no_display_server() {
         spawn_gui_watchdog();
-        return finish(cli, gui::run(None));
+        return finish(cli, gui::run(None, false));
     }
     Cli::command()
         .error(
@@ -644,6 +675,7 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
                 port_key,
                 json_events.as_ref(),
                 &cancel,
+                true,
             )?)
         }
         None => None,
@@ -705,7 +737,7 @@ fn run_usbboot(args: &UsbbootArgs, json: bool) -> Result<Exit, EtcherError> {
     });
     let port_key = usbboot::parse_target(&args.to).unwrap_or(&args.to);
 
-    let drive = usbboot::boot_and_resolve(port_key, json_events.as_ref(), &cancel)?;
+    let drive = usbboot::boot_and_resolve(port_key, json_events.as_ref(), &cancel, true)?;
 
     if let Some(events) = &json_events {
         events.emit(Event::Done {
@@ -715,6 +747,51 @@ fn run_usbboot(args: &UsbbootArgs, json: bool) -> Result<Exit, EtcherError> {
         });
     } else {
         println!("{}", drive.display());
+    }
+    Ok(Exit::Success)
+}
+
+#[cfg(all(windows, feature = "usbboot"))]
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct InstallUsbbootDriverOutput {
+    reboot_needed: bool,
+}
+
+/// Installs the WinUSB driver package this build was shipped with — see
+/// `etcher_usbboot::install_winusb_driver`'s own doc for the full picture.
+#[cfg(all(windows, feature = "usbboot"))]
+fn run_install_usbboot_driver(
+    json: bool,
+    result_file: Option<&std::path::Path>,
+) -> Result<Exit, EtcherError> {
+    let result = etcher_usbboot::install_winusb_driver()
+        .map(|reboot_needed| InstallUsbbootDriverOutput { reboot_needed });
+    if let Some(path) = result_file {
+        let text = serde_json::to_string(&usbboot::InstallResult::from(&result))
+            .expect("install result serialises");
+        // `create_new`, not a plain overwrite: the unelevated parent picked
+        // this path and it must not already exist, so a symlink or junction
+        // planted there in the gap before this elevated process reaches
+        // this point can't redirect the write anywhere else.
+        use std::io::Write as _;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .and_then(|mut f| f.write_all(text.as_bytes()))
+            .map_err(|e| EtcherError::io(format!("writing {}", path.display()), e))?;
+    }
+    let output = result?;
+    let reboot_needed = output.reboot_needed;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&output).expect("install-usbboot-driver output serialises")
+        );
+    } else if reboot_needed {
+        println!("WinUSB driver installed; Windows says a reboot is needed to finish.");
+    } else {
+        println!("WinUSB driver installed.");
     }
     Ok(Exit::Success)
 }
@@ -846,7 +923,7 @@ fn run_clone(args: &CloneArgs, json: bool) -> Result<Exit, EtcherError> {
 
     #[cfg(feature = "usbboot")]
     let resolved_from: PathBuf = match usbboot::parse_target(&args.from.to_string_lossy()) {
-        Some(port_key) => usbboot::boot_and_resolve(port_key, json_events.as_ref(), &cancel)?,
+        Some(port_key) => usbboot::boot_and_resolve(port_key, json_events.as_ref(), &cancel, true)?,
         None => args.from.clone(),
     };
     #[cfg(not(feature = "usbboot"))]
@@ -878,6 +955,7 @@ fn run_clone(args: &CloneArgs, json: bool) -> Result<Exit, EtcherError> {
                 port_key,
                 json_events.as_ref(),
                 &cancel,
+                true,
             )?)
         }
         None => None,

@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+# Reload udev rules after the package's rule file is gone, so access stops
+# being granted without a reboot. Best-effort: a missing/failing udevadm
+# must not fail the package removal.
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules || true
+    udevadm trigger --subsystem-match=usb || true
+fi
+
+exit 0
