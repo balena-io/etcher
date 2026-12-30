@@ -31,7 +31,7 @@
 use std::thread::sleep;
 use std::time::Duration;
 
-use etcher_core::{ErrorCode, EtcherError, Result};
+use etcher_core::{CancelToken, ErrorCode, EtcherError, Result};
 
 use crate::transport::Transport;
 
@@ -163,16 +163,22 @@ fn parse_filename(buf: &[u8]) -> String {
 /// Returns once the device sends an empty filename (regardless of the
 /// command it claims) or disconnects — see the module doc for why a
 /// disconnect ends this loop the same as an explicit Done, and why a
-/// transient read error instead retries after `retry_delay`.
+/// transient read error instead retries after `retry_delay`. Also returns
+/// as soon as `cancel` is set, checked once per request: unlike every
+/// other phase of `boot()`, this loop previously had no way for the user's
+/// own cancel action to interrupt it at all — a device that kept asking
+/// for files (even already-known ones) could keep it running regardless.
 pub fn file_server(
     t: &mut impl Transport,
     blobs: &impl Blobs,
     start_step: u32,
     retry_delay: Duration,
+    cancel: &CancelToken,
     mut on_step: impl FnMut(u32),
 ) -> Result<()> {
     let mut step = start_step;
     loop {
+        cancel.check()?;
         let Some(message) = read_request(t, retry_delay)? else {
             return Ok(());
         };
@@ -317,7 +323,15 @@ mod tests {
 
         let blobs = FakeBlobs(HashMap::from([("known.bin", &b"hello"[..])]));
         let mut steps = Vec::new();
-        file_server(&mut t, &blobs, 2, Duration::ZERO, |step| steps.push(step)).unwrap();
+        file_server(
+            &mut t,
+            &blobs,
+            2,
+            Duration::ZERO,
+            &CancelToken::new(),
+            |step| steps.push(step),
+        )
+        .unwrap();
 
         assert_eq!(steps, vec![2, 3]);
         // GetFileSize replies with send_size(5); ReadFile replies with
@@ -335,7 +349,15 @@ mod tests {
         t.push_ok(file_request(2, ""));
 
         let blobs = FakeBlobs::default();
-        file_server(&mut t, &blobs, 2, Duration::ZERO, |_| {}).unwrap();
+        file_server(
+            &mut t,
+            &blobs,
+            2,
+            Duration::ZERO,
+            &CancelToken::new(),
+            |_| {},
+        )
+        .unwrap();
 
         assert_eq!(t.sent_control_out, vec![(0, 0), (0, 0)]);
         assert!(t.sent_bulk.is_empty());
@@ -349,7 +371,15 @@ mod tests {
 
         let blobs = FakeBlobs::default();
         let mut steps = Vec::new();
-        file_server(&mut t, &blobs, 2, Duration::ZERO, |step| steps.push(step)).unwrap();
+        file_server(
+            &mut t,
+            &blobs,
+            2,
+            Duration::ZERO,
+            &CancelToken::new(),
+            |step| steps.push(step),
+        )
+        .unwrap();
 
         assert!(steps.is_empty());
     }
@@ -362,7 +392,15 @@ mod tests {
 
         let blobs = FakeBlobs(HashMap::from([("known.bin", &b"hello"[..])]));
         let mut steps = Vec::new();
-        file_server(&mut t, &blobs, 2, Duration::ZERO, |step| steps.push(step)).unwrap();
+        file_server(
+            &mut t,
+            &blobs,
+            2,
+            Duration::ZERO,
+            &CancelToken::new(),
+            |step| steps.push(step),
+        )
+        .unwrap();
 
         // The GetFileSize request completes normally; the device then
         // disconnects instead of sending an empty-filename Done, which
@@ -378,7 +416,32 @@ mod tests {
         t.push_ok(file_request(2, ""));
 
         let blobs = FakeBlobs::default();
-        file_server(&mut t, &blobs, 2, Duration::ZERO, |_| {}).unwrap();
+        file_server(
+            &mut t,
+            &blobs,
+            2,
+            Duration::ZERO,
+            &CancelToken::new(),
+            |_| {},
+        )
+        .unwrap();
+    }
+
+    /// Before this fix, nothing in `file_server`'s own loop ever checked
+    /// for cancellation: a device that kept sending valid, non-empty file
+    /// requests could keep it running regardless of the user's cancel
+    /// action. A pre-cancelled token must now stop it before it even reads
+    /// the first request.
+    #[test]
+    fn a_cancelled_token_stops_the_loop_even_with_requests_still_pending() {
+        let mut t = FakeTransport::default();
+        t.push_ok(file_request(2, "endlessly-requested.bin"));
+
+        let blobs = FakeBlobs::default();
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let err = file_server(&mut t, &blobs, 2, Duration::ZERO, &cancel, |_| {}).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Cancelled);
     }
 
     #[test]
@@ -389,7 +452,15 @@ mod tests {
         }
 
         let blobs = FakeBlobs::default();
-        let err = file_server(&mut t, &blobs, 2, Duration::ZERO, |_| {}).unwrap_err();
+        let err = file_server(
+            &mut t,
+            &blobs,
+            2,
+            Duration::ZERO,
+            &CancelToken::new(),
+            |_| {},
+        )
+        .unwrap_err();
         assert_eq!(err.code, ErrorCode::Io);
     }
 }

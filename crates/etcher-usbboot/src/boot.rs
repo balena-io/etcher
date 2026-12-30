@@ -109,12 +109,19 @@ pub fn boot(
     cancel.check()?;
     let nusb_device = open(&reattached)?;
     let mut transport = NusbTransport::open(&nusb_device)?;
-    file_server(&mut transport, &blobs, 2, FILE_SERVER_RETRY_DELAY, |step| {
-        on_progress(BootState::ServingFiles {
-            step,
-            last_step: profile.last_step,
-        });
-    })?;
+    file_server(
+        &mut transport,
+        &blobs,
+        2,
+        FILE_SERVER_RETRY_DELAY,
+        cancel,
+        |step| {
+            on_progress(BootState::ServingFiles {
+                step,
+                last_step: profile.last_step,
+            });
+        },
+    )?;
 
     on_progress(BootState::Done);
     Ok(())
