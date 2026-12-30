@@ -35,7 +35,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(300);
 pub struct Request {
     pub image: ImageRequirements,
     pub devices: Vec<String>,
-    pub allow_system: bool,
     /// Set when `image`'s file is a URL download that may still be
     /// streaming in: `(state, total)` from the caller's own
     /// `etcher_image::StreamingDownload`, cheap to copy (an `Arc` clone and
@@ -103,7 +102,6 @@ fn send_line<T: serde::Serialize>(stream: &TcpStream, value: &T) -> std::io::Res
 pub struct CloneRequest {
     pub source_device: String,
     pub destination: CloneRequestDestination,
-    pub allow_system: bool,
 }
 
 #[cfg(feature = "gui")]
@@ -124,13 +122,23 @@ type SourceError = Arc<Mutex<Option<EtcherError>>>;
 /// A fresh log file for this flash's helper, created by us so it is ours to
 /// read (the helper, running as root, appends to it). Kept afterwards for
 /// troubleshooting.
+///
+/// The name carries a random component, not just a millisecond timestamp:
+/// a predictable name in the shared OS temp directory is one a co-resident
+/// local user could plant a symlink at ahead of time (between this
+/// unprivileged touch and the privileged helper's later reopen of the same
+/// path in `main::init_logging`), making the elevated helper write log
+/// lines through it to an attacker-chosen file. Both opens also go through
+/// `etcher_core::safe_fs`, which refuses to follow a symlink there even
+/// so, as defense in depth.
 pub fn helper_log_path() -> PathBuf {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let path = std::env::temp_dir().join(format!("etcher-helper-{stamp}.log"));
-    let _ = std::fs::File::create(&path);
+    let random = etcher_core::safe_fs::random_file_suffix();
+    let path = std::env::temp_dir().join(format!("etcher-helper-{stamp}-{random}.log"));
+    let _ = etcher_core::safe_fs::open_append_no_follow(&path);
     path
 }
 
@@ -205,7 +213,6 @@ fn feed_blocking(
                 },
                 devices: request.devices,
                 verify: true,
-                allow_system: request.allow_system,
             })?;
             let frames = conn.frame_sender()?;
             Ok((conn, frames))
@@ -222,7 +229,7 @@ fn feed_blocking(
     on_connected();
 
     // Moved out after the closure above (which only touched `image`/
-    // `devices`/`allow_system`); cheap to copy, and the caller's own
+    // `devices`); cheap to copy, and the caller's own
     // `StreamingDownload` (which owns the download itself) stays alive on
     // its side regardless of what happens here.
     let download = request.download;
@@ -353,7 +360,6 @@ fn feed_clone_blocking(
                 source_device: request.source_device.clone(),
                 destination: destination_msg,
                 verify,
-                allow_system: request.allow_system,
             })?;
             Ok(conn)
         });

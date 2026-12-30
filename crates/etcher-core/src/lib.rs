@@ -8,6 +8,7 @@ mod error;
 mod event;
 pub mod ipc;
 mod progress;
+pub mod safe_fs;
 mod stage;
 
 pub use cancel::CancelToken;

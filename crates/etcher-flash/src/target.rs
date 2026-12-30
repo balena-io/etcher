@@ -1,4 +1,4 @@
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -31,14 +31,18 @@ pub struct FileTarget {
 
 impl FileTarget {
     /// Creates or truncates `path`.
+    ///
+    /// Goes through `etcher_core::safe_fs` rather than a plain
+    /// `OpenOptions::open`: the caller already checked whether an existing
+    /// `path` may be overwritten (e.g. `--yes`), but that check is a
+    /// point-in-time `stat` that follows a symlink, same as this open
+    /// would without the guard. Refusing to follow one here closes the
+    /// gap between the two: a local user who swaps `path` for a symlink in
+    /// that window gets this open failing, not an unrelated file silently
+    /// truncated and overwritten.
     pub fn create(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref();
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(path)?;
+        let file = etcher_core::safe_fs::create_truncate_no_follow(path)?;
         Ok(Self {
             name: path.display().to_string(),
             file,

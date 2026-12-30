@@ -53,66 +53,75 @@ fn default_true() -> bool {
 }
 
 /// The persisted settings, or every field's own default if the file is
-/// missing, unreadable or malformed.
+/// missing, unreadable, malformed, or there is nowhere private to put it
+/// (see [`private_dir`]).
 pub fn read() -> Settings {
-    std::fs::read_to_string(config_path())
-        .ok()
+    config_path()
+        .and_then(|path| etcher_core::safe_fs::read_to_string_no_follow(&path).ok())
         .and_then(|data| serde_json::from_str(&data).ok())
         .unwrap_or_default()
 }
 
 /// Reads the current settings, lets `f` change them, and writes the result
 /// back — the read-modify-write this module's doc comment explains is
-/// needed once more than one field lives in the same file.
+/// needed once more than one field lives in the same file. A no-op, same
+/// as a write failure, when there is nowhere private to put it: the toggle
+/// just reverts to its default next launch, same as any other write
+/// failure here, rather than being persisted somewhere another local user
+/// could tamper with.
 pub fn write(f: impl FnOnce(&mut Settings)) {
     let mut settings = read();
     f(&mut settings);
+    let Some(path) = config_path() else { return };
     if let Ok(json) = serde_json::to_string_pretty(&settings) {
-        if let Some(dir) = config_path().parent() {
+        if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(config_path(), json);
+        let _ = etcher_core::safe_fs::write_atomic_no_follow(&path, json.as_bytes());
     }
 }
 
-fn config_path() -> PathBuf {
-    config_dir().join("config.json")
+fn config_path() -> Option<PathBuf> {
+    Some(private_dir()?.join("config.json"))
 }
 
-/// A real, persisted-across-reboots config directory, unlike a cache
-/// directory a reboot or routine cleanup can clear. Hand-rolled rather than
-/// pulling in a `dirs`-style crate for one path: Etcher's own convention,
-/// one function per platform family, same spirit as `tui::log_path`'s plain
-/// `$TMPDIR` join elsewhere in this crate.
+/// A real, persisted-across-reboots private directory, unlike a cache
+/// directory a reboot or routine cleanup can clear — also where
+/// `tui::log_path` keeps the terminal UI's own log. Hand-rolled rather
+/// than pulling in a `dirs`-style crate for one path: Etcher's own
+/// convention, one function per platform family.
+///
+/// `None` only in an unusual, locked-down environment with no per-user
+/// profile directory at all (no `HOME`/`APPDATA`, or `XDG_CONFIG_HOME` and
+/// `HOME` both unset on Linux). Earlier versions of this fell back to a
+/// fixed name under the shared OS temp directory in that case; callers now
+/// fail closed instead (keep settings as in-memory defaults, skip writing
+/// a log) — a shared, world-writable directory lets another local user
+/// plant a symlink at that predictable name and redirect this process's
+/// own writes to a file of their choosing, or plant a crafted file Etcher
+/// then reads back as if it were its own (notably, forcing
+/// `telemetry_enabled`/`telemetry_decided` on without real consent).
 ///
 /// `ETCHER_CONFIG_DIR` overrides this — test-only, not documented for real
 /// use (same spirit as `update::api_base`'s own override): without it,
 /// every test here would read and write the real user's actual settings
 /// file.
-fn config_dir() -> PathBuf {
+pub(crate) fn private_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("ETCHER_CONFIG_DIR") {
-        return PathBuf::from(dir);
+        return Some(PathBuf::from(dir));
     }
     if cfg!(target_os = "macos") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join("Library/Application Support/Etcher");
-        }
+        let home = std::env::var_os("HOME")?;
+        Some(PathBuf::from(home).join("Library/Application Support/Etcher"))
     } else if cfg!(windows) {
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            return PathBuf::from(appdata).join("Etcher");
-        }
+        let appdata = std::env::var_os("APPDATA")?;
+        Some(PathBuf::from(appdata).join("Etcher"))
+    } else if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+        Some(PathBuf::from(xdg).join("etcher"))
     } else {
-        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-            return PathBuf::from(xdg).join("etcher");
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(".config/etcher");
-        }
+        let home = std::env::var_os("HOME")?;
+        Some(PathBuf::from(home).join(".config/etcher"))
     }
-    // No usable home/profile dir (an unusual, locked-down environment): fall
-    // back to the temp dir rather than panicking or erroring — this is only
-    // ever consulted for an optional, fail-open toggle.
-    std::env::temp_dir().join("etcher-config")
 }
 
 #[cfg(test)]

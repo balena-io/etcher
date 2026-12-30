@@ -65,8 +65,18 @@ pub enum Msg {
 pub type Tx = mpsc::Sender<Msg>;
 
 /// Where the UI's logs go: the screen is the UI's, so not stderr.
-pub fn log_path() -> PathBuf {
-    std::env::temp_dir().join("etcher-tui.log")
+///
+/// Lives under the same per-user-private directory `settings::config_dir`
+/// uses, not the shared OS temp directory: a fixed name there is
+/// predictable, and another local user could plant a symlink at it ahead
+/// of a victim's `etcher tui` run, making this process append log lines
+/// (drive paths, image metadata) to an attacker-chosen file instead.
+/// `safe_fs::open_append_no_follow` (used wherever this is opened, in
+/// `main::init_logging`) refuses to follow one there anyway, as defense in
+/// depth — but a private directory means there is no shared location for
+/// another user to plant anything in to begin with.
+pub fn log_path() -> Option<PathBuf> {
+    Some(crate::settings::private_dir()?.join("etcher-tui.log"))
 }
 
 pub fn run(image: Option<PathBuf>, json: bool) -> Result<Exit> {

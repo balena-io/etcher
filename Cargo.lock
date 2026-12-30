@@ -1510,9 +1510,11 @@ name = "etcher-core"
 version = "2.1.12"
 dependencies = [
  "getrandom 0.3.4",
+ "libc",
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

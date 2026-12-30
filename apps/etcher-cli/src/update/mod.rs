@@ -147,12 +147,21 @@ struct Cache {
     latest_tag: String,
 }
 
-fn cache_path() -> std::path::PathBuf {
-    std::env::temp_dir().join("etcher-update-check.json")
+/// Lives under the same per-user-private directory `settings::private_dir`
+/// uses, not the shared OS temp directory: a fixed name there is
+/// predictable, and another local user on a multi-user machine could plant
+/// a symlink at it (making this process overwrite an arbitrary file the
+/// victim can write) or a crafted file at it (spoofing or suppressing the
+/// "newer version available" notice). `None` only in the same unusual,
+/// locked-down environment `private_dir` itself returns `None` for; the
+/// cache is then simply skipped (every call site already treats a missing
+/// cache as "check the network instead"), not written somewhere shared.
+fn cache_path() -> Option<std::path::PathBuf> {
+    Some(crate::settings::private_dir()?.join("update-check.json"))
 }
 
 fn read_fresh_cache() -> Option<String> {
-    let data = std::fs::read_to_string(cache_path()).ok()?;
+    let data = etcher_core::safe_fs::read_to_string_no_follow(&cache_path()?).ok()?;
     let cache: Cache = serde_json::from_str(&data).ok()?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
     (now.saturating_sub(cache.checked_at) < CACHE_TTL.as_secs()).then_some(cache.latest_tag)
@@ -162,12 +171,16 @@ fn write_cache(latest_tag: &str) {
     let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
         return;
     };
+    let Some(path) = cache_path() else { return };
     let cache = Cache {
         checked_at: now.as_secs(),
         latest_tag: latest_tag.to_string(),
     };
     if let Ok(json) = serde_json::to_string(&cache) {
-        let _ = std::fs::write(cache_path(), json);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = etcher_core::safe_fs::write_atomic_no_follow(&path, json.as_bytes());
     }
 }
 
