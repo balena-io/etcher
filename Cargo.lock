@@ -1470,6 +1470,7 @@ dependencies = [
  "etcher-drives",
  "etcher-flash",
  "etcher-image",
+ "etcher-usbboot",
  "indicatif",
  "insta",
  "libc",
@@ -1546,6 +1547,19 @@ dependencies = [
  "ureq",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "etcher-usbboot"
+version = "2.1.12"
+dependencies = [
+ "etcher-core",
+ "nusb",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "ureq",
 ]
 
 [[package]]
@@ -2809,6 +2823,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cabcc654086861f9e1bc5115258de62ef92c79b20f4615a1b0cc57c4e82027d4"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "nusb"
+version = "0.2.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1de8b6d15f559f50760dad6c1b56fde4041f99dc96a08e55c2b41f44c7417ad9"
+dependencies = [
+ "core-foundation 0.10.1",
+ "core-foundation-sys",
+ "futures-core",
+ "io-kit-sys",
+ "js-sys",
+ "linux-raw-sys 0.12.1",
+ "log",
+ "once_cell",
+ "rustix 1.1.6",
+ "slab",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

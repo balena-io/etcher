@@ -34,3 +34,34 @@ The native GUI (apps/etcher-cli/assets/gui/) also embeds:
   FunnelSans-VariableFont_wght.ttf, FunnelDisplay-VariableFont_wght.ttf),
   unmodified, SIL Open Font License 1.1 — full text alongside them
   (FunnelSans-OFL.txt, FunnelDisplay-OFL.txt).
+
+crates/etcher-usbboot/blobs/ embeds Raspberry Pi/Broadcom firmware binaries
+(bootcode.bin, start4.elf, start_cd.elf, fixup_cd.dat, device-tree blobs,
+config.txt) used to boot a Compute Module over USB into mass-storage mode,
+copied unmodified from balena's node-raspberrypi-usbboot
+(https://github.com/balena-io-modules/node-raspberrypi-usbboot, itself
+"heavily based on" https://github.com/raspberrypi/usbboot, Copyright 2016
+Raspberry Pi Foundation). Two more files (kernel.img, kernel7.img, ~27 MiB
+together) are NOT embedded or vendored in this repository —
+crates/etcher-usbboot/src/fetch.rs downloads them from the same upstream
+repo on first real use, verified by SHA-256; the same license terms below
+apply to them once downloaded and used, even though the bytes themselves
+never ship in this repo or binary. These binaries are NOT Apache-2.0: each
+subdirectory carries its own LICENSE file, both permitting binary-only,
+unmodified redistribution restricted to "developing for, running or using
+a Raspberry Pi device" — narrower than this project's own license. Ship
+the LICENSE file alongside the binaries it covers; do not modify the
+binaries themselves.
+
+- blobs/raspberrypi/LICENSE (Copyright (c) 2006, Broadcom Corporation;
+  Copyright (c) 2015, Raspberry Pi (Trading) Ltd) — upstream ships this
+  file directly alongside these blobs, so this attribution is confirmed.
+- blobs/cm4/LICENSE (Copyright (c) 2019-2026, Raspberry Pi Ltd) — **an
+  unverified inference, not a confirmed fact**: upstream's own cm4/
+  directory ships no license file at all. This crate instead copied in
+  the text from upstream's blobs/rpi5/LICENSE.firmware, reasoning that
+  BCM2711 (2019) fits that license's date range better than the older
+  2006/2015 one — both texts carry the same practical restriction, so
+  this doesn't change what's permitted, but it IS a guess about which
+  copyright notice is the accurate one to reproduce. Confirm with
+  Raspberry Pi/balena before relying on this for anything legal.

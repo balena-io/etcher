@@ -14,6 +14,8 @@ mod human;
 #[cfg(feature = "tui")]
 mod tui;
 mod update;
+#[cfg(feature = "usbboot")]
+mod usbboot;
 mod write;
 
 use std::io::IsTerminal;
@@ -58,6 +60,11 @@ enum Command {
     },
     /// Write an image to one or more destinations.
     Flash(FlashArgs),
+    /// Boot a Raspberry Pi Compute Module (in USB boot-loader mode) into
+    /// mass-storage mode, without flashing it — see `drives list`'s
+    /// `awaiting_usbboot` entries for the port to pass here.
+    #[cfg(feature = "usbboot")]
+    Usbboot(UsbbootArgs),
     /// Read a drive and write it to file(s) or other drive(s) — the reverse
     /// of `flash`.
     Clone(CloneArgs),
@@ -159,6 +166,15 @@ struct FlashArgs {
 }
 
 #[derive(clap::Args)]
+#[cfg(feature = "usbboot")]
+struct UsbbootArgs {
+    /// Port to boot, from `drives list`'s `awaiting_usbboot` entries
+    /// (the bare port key, or the same value prefixed with `usbboot:`).
+    #[arg(long = "to")]
+    to: String,
+}
+
+#[derive(clap::Args)]
 struct CloneArgs {
     /// Drive to read from (see `etcher drives list`). Not unmounted first:
     /// cloning a drive that's actively being written to elsewhere can give
@@ -245,6 +261,8 @@ fn run(cli: &Cli) -> ExitCode {
             command: DrivesCommand::List { image, all },
         } => list_drives(image.as_deref(), *all, cli.json),
         Command::Flash(args) => run_flash(args, cli.json),
+        #[cfg(feature = "usbboot")]
+        Command::Usbboot(args) => run_usbboot(args, cli.json),
         Command::Clone(args) => run_clone(args, cli.json),
         Command::Schema => schema(),
         Command::Update { yes } => run_update(*yes, cli.json),
@@ -393,6 +411,18 @@ struct UpdateOutput {
     message: String,
 }
 
+/// `drives list --json` output. Was a bare `Vec<AssessedDrive>` before
+/// usbboot support; wrapped in an object so a Compute Module waiting in
+/// boot ROM mode (not a drive yet) can be listed alongside ordinary
+/// drives without ambiguity in a script parsing the array.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct DrivesListOutput {
+    drives: Vec<AssessedDrive>,
+    #[cfg(feature = "usbboot")]
+    usbboot: Vec<usbboot::UsbbootEntry>,
+}
+
 /// Drops every event after the first `Done`/`Failed`. Needed only for a
 /// pipelined URL flash: a zip's entry data can end (so the flash finishes
 /// and emits `Done`) well before the rest of the file — its central
@@ -503,13 +533,22 @@ fn list_drives(image: Option<&Path>, all: bool, json: bool) -> Result<Exit, Etch
     if !all {
         drives.retain(|d| !d.drive.is_system);
     }
+    #[cfg(feature = "usbboot")]
+    let usbboot_entries = usbboot::list_entries();
     if json {
+        let out = DrivesListOutput {
+            drives,
+            #[cfg(feature = "usbboot")]
+            usbboot: usbboot_entries,
+        };
         println!(
             "{}",
-            serde_json::to_string(&drives).expect("drives serialise")
+            serde_json::to_string(&out).expect("drives serialise")
         );
     } else {
         human::print_drives(&drives, total - drives.len());
+        #[cfg(feature = "usbboot")]
+        human::print_usbboot_entries(&usbboot_entries);
     }
     Ok(Exit::Success)
 }
@@ -552,8 +591,38 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
         }
     };
 
-    let (devices, files): (Vec<&PathBuf>, Vec<&PathBuf>) =
-        args.to.iter().partition(|p| is_device_path(p));
+    #[cfg(feature = "usbboot")]
+    let (usbboot_targets, rest): (Vec<&PathBuf>, Vec<&PathBuf>) = args
+        .to
+        .iter()
+        .partition(|p| usbboot::parse_target(&p.to_string_lossy()).is_some());
+    #[cfg(not(feature = "usbboot"))]
+    let rest: Vec<&PathBuf> = args.to.iter().collect();
+
+    #[cfg(feature = "usbboot")]
+    if usbboot_targets.len() > 1 {
+        return Err(EtcherError::new(
+            ErrorCode::Precondition,
+            "only one usbboot: target is supported per flash",
+        ));
+    }
+    #[cfg(feature = "usbboot")]
+    let booted_drive: Option<PathBuf> = match usbboot_targets.first() {
+        Some(target) => {
+            let target_str = target.to_string_lossy().into_owned();
+            let port_key = usbboot::parse_target(&target_str).unwrap();
+            Some(usbboot::boot_and_resolve(port_key, json_events.as_ref(), &cancel)?)
+        }
+        None => None,
+    };
+
+    #[cfg_attr(not(feature = "usbboot"), allow(unused_mut))]
+    let (mut devices, files): (Vec<&PathBuf>, Vec<&PathBuf>) =
+        rest.into_iter().partition(|p| is_device_path(p));
+    #[cfg(feature = "usbboot")]
+    if let Some(path) = &booted_drive {
+        devices.push(path);
+    }
     let source_canon = std::fs::canonicalize(image.path())
         .map_err(|e| EtcherError::io(format!("opening {}", image.path().display()), e))?;
     check_files(&files, args.yes, |p| p == source_canon, "is the source image")?;
@@ -588,6 +657,28 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
         args.allow_system_drive,
         &cancel,
     )
+}
+
+#[cfg(feature = "usbboot")]
+fn run_usbboot(args: &UsbbootArgs, json: bool) -> Result<Exit, EtcherError> {
+    let cancel = CancelToken::new();
+    let json_events: Option<Arc<dyn EventSink>> = json.then(|| {
+        Arc::new(TerminalGate::new(NdjsonSink::new(std::io::stdout()))) as Arc<dyn EventSink>
+    });
+    let port_key = usbboot::parse_target(&args.to).unwrap_or(&args.to);
+
+    let drive = usbboot::boot_and_resolve(port_key, json_events.as_ref(), &cancel)?;
+
+    if let Some(events) = &json_events {
+        events.emit(Event::Done {
+            bytes_written: 0,
+            successful: vec![drive.display().to_string()],
+            failed: Vec::new(),
+        });
+    } else {
+        println!("{}", drive.display());
+    }
+    Ok(Exit::Success)
 }
 
 /// Builds destinations from already-checked `devices`/`files` (overwrite,
@@ -710,10 +801,53 @@ fn check_files(
 }
 
 fn run_clone(args: &CloneArgs, json: bool) -> Result<Exit, EtcherError> {
-    let source_drive = etcher_drives::find(&args.from.to_string_lossy())?;
+    let cancel = CancelToken::new();
+    let json_events: Option<Arc<dyn EventSink>> = json.then(|| {
+        Arc::new(TerminalGate::new(NdjsonSink::new(std::io::stdout()))) as Arc<dyn EventSink>
+    });
 
-    let (devices, files): (Vec<&PathBuf>, Vec<&PathBuf>) =
-        args.to.iter().partition(|p| is_device_path(p));
+    #[cfg(feature = "usbboot")]
+    let resolved_from: PathBuf = match usbboot::parse_target(&args.from.to_string_lossy()) {
+        Some(port_key) => usbboot::boot_and_resolve(port_key, json_events.as_ref(), &cancel)?,
+        None => args.from.clone(),
+    };
+    #[cfg(not(feature = "usbboot"))]
+    let resolved_from: PathBuf = args.from.clone();
+
+    let source_drive = etcher_drives::find(&resolved_from.to_string_lossy())?;
+
+    #[cfg(feature = "usbboot")]
+    let (usbboot_targets, rest): (Vec<&PathBuf>, Vec<&PathBuf>) = args
+        .to
+        .iter()
+        .partition(|p| usbboot::parse_target(&p.to_string_lossy()).is_some());
+    #[cfg(not(feature = "usbboot"))]
+    let rest: Vec<&PathBuf> = args.to.iter().collect();
+
+    #[cfg(feature = "usbboot")]
+    if usbboot_targets.len() > 1 {
+        return Err(EtcherError::new(
+            ErrorCode::Precondition,
+            "only one usbboot: target is supported per clone",
+        ));
+    }
+    #[cfg(feature = "usbboot")]
+    let booted_to: Option<PathBuf> = match usbboot_targets.first() {
+        Some(target) => {
+            let target_str = target.to_string_lossy().into_owned();
+            let port_key = usbboot::parse_target(&target_str).unwrap();
+            Some(usbboot::boot_and_resolve(port_key, json_events.as_ref(), &cancel)?)
+        }
+        None => None,
+    };
+
+    #[cfg_attr(not(feature = "usbboot"), allow(unused_mut))]
+    let (mut devices, files): (Vec<&PathBuf>, Vec<&PathBuf>) =
+        rest.into_iter().partition(|p| is_device_path(p));
+    #[cfg(feature = "usbboot")]
+    if let Some(path) = &booted_to {
+        devices.push(path);
+    }
     for device in &devices {
         let dest = etcher_drives::find(&device.to_string_lossy())?;
         if dest.device == source_drive.device {
@@ -764,10 +898,6 @@ fn run_clone(args: &CloneArgs, json: bool) -> Result<Exit, EtcherError> {
         ..Default::default()
     };
 
-    let cancel = CancelToken::new();
-    let json_events: Option<Arc<dyn EventSink>> = json.then(|| {
-        Arc::new(TerminalGate::new(NdjsonSink::new(std::io::stdout()))) as Arc<dyn EventSink>
-    });
     let options = FlashOptions {
         verify: !args.no_verify,
         ..FlashOptions::default()
@@ -917,7 +1047,7 @@ fn schema() -> Result<Exit, EtcherError> {
         "event": schemars::schema_for!(Event),
         "sourceMetadata": schemars::schema_for!(SourceMetadata),
         "imageInspect": schemars::schema_for!(InspectOutput<'static>),
-        "drives": schemars::schema_for!(Vec<AssessedDrive>),
+        "drives": schemars::schema_for!(DrivesListOutput),
         "update": schemars::schema_for!(UpdateOutput),
     });
     println!(

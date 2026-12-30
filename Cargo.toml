@@ -5,6 +5,7 @@ members = [
     "crates/etcher-image",
     "crates/etcher-flash",
     "crates/etcher-drives",
+    "crates/etcher-usbboot",
     "apps/etcher-cli",
 ]
 
@@ -28,6 +29,7 @@ etcher-core = { path = "crates/etcher-core" }
 etcher-image = { path = "crates/etcher-image" }
 etcher-flash = { path = "crates/etcher-flash" }
 etcher-drives = { path = "crates/etcher-drives" }
+etcher-usbboot = { path = "crates/etcher-usbboot" }
 
 bzip2 = "0.6"
 clap = { version = "4.6", features = ["derive"] }

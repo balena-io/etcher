@@ -395,6 +395,8 @@ fn schema_is_json() {
     let schema: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(schema["event"]["oneOf"].is_array());
     assert!(schema["sourceMetadata"]["properties"]["size"].is_object());
+    assert!(schema["drives"]["properties"]["drives"].is_object());
+    assert!(schema["drives"]["properties"]["usbboot"].is_object());
 }
 
 #[test]
@@ -547,5 +549,45 @@ fn tui_without_a_terminal_fails_cleanly() {
     assert!(matches!(
         events(&output).as_slice(),
         [Event::Failed { error }] if error.code == ErrorCode::Precondition
+    ));
+}
+
+#[test]
+fn drives_list_json_includes_a_usbboot_array() {
+    // No real Compute Module in CI/this sandbox, so it's always empty here —
+    // this only locks in the output's shape (an object with both keys, not
+    // the bare `Vec<AssessedDrive>` array it used to be).
+    let output = etcher(&["--json", "drives", "list"]);
+    assert_eq!(output.status.code(), Some(0));
+    let out: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(out["drives"].is_array(), "{out}");
+    assert!(out["usbboot"].is_array(), "{out}");
+}
+
+#[test]
+fn usbboot_refuses_an_unknown_port() {
+    let output = etcher(&["--json", "usbboot", "--to", "nonexistent-port"]);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(matches!(
+        events(&output).as_slice(),
+        [Event::Failed { error }] if error.code == ErrorCode::InvalidDestination
+    ));
+}
+
+#[test]
+fn flash_refuses_an_unknown_usbboot_target() {
+    let source = fixture("images/etcher-test.img");
+    let output = etcher(&[
+        "--json",
+        "flash",
+        source.to_str().unwrap(),
+        "--to",
+        "usbboot:nonexistent-port",
+        "--yes",
+    ]);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(matches!(
+        events(&output).as_slice(),
+        [Event::Failed { error }] if error.code == ErrorCode::InvalidDestination
     ));
 }

@@ -422,6 +422,45 @@ runs:
         done
 
     # ---------------------------------------------------------------------
+    # Raspberry Pi usbboot's two legacy kernel images (~27 MiB together):
+    # not embedded in the `etcher` binary (crates/etcher-usbboot/src/fetch.rs
+    # downloads them lazily instead, on first real use against a legacy
+    # board), but still need to exist *somewhere* for that code to fetch —
+    # this project's own release, at
+    # https://github.com/balena-io/etcher/releases/download/v<VERSION>/<filename>,
+    # which `fetch.rs` targets directly (no fallback to any other host —
+    # the user's explicit call). Staged on the Linux leg only: all three
+    # matrix legs build the same two files from the same pinned upstream
+    # commit, and uploading them three times would just mean Flowzone's
+    # `gh-release-*` artifact collection sees the same filenames repeated
+    # across OSes for no reason.
+    - name: Stage usbboot's legacy kernel images
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Pinned commit and SHA-256s must stay in sync with
+        # crates/etcher-usbboot/src/fetch.rs's LAZY_BLOBS — bump both
+        # together if upstream's content for these two files ever changes.
+        COMMIT=fc9c60b95863af5044af596450e7a2399ebec2a5
+        mkdir -p dist
+
+        declare -A SHA256S=(
+          [kernel.img]=92231fa048f3159924ef103ab98f08257229022ccea8825267268a89cef6b4dd
+          [kernel7.img]=df1821a56ac76cb2f196a3e0c94a8ffe755e86c1d6b7e0963cf79201deb0ba65
+        )
+        for FILE in kernel.img kernel7.img; do
+          curl -fsSL -o "dist/${FILE}" \
+            "https://raw.githubusercontent.com/balena-io-modules/node-raspberrypi-usbboot/${COMMIT}/blobs/raspberrypi/${FILE}"
+          ACTUAL="$(sha256sum "dist/${FILE}" | cut -d' ' -f1)"
+          EXPECTED="${SHA256S[${FILE}]}"
+          if [[ "${ACTUAL}" != "${EXPECTED}" ]]; then
+            echo "::error::${FILE} checksum mismatch: got ${ACTUAL}, expected ${EXPECTED}" >&2
+            exit 1
+          fi
+        done
+
+    # ---------------------------------------------------------------------
     # Collect whatever this OS produced, same `dist/` + SHA256SUMS
     # convention as before, so Flowzone's `gh-release-*` artifact-name
     # matching (see README's "GitHub" section) keeps working unchanged.
