@@ -89,8 +89,11 @@ pub struct App {
     image_temp: Option<etcher_image::StreamingDownload>,
     /// The image being opened.
     reading: Option<PathBuf>,
-    /// A URL download in flight: `(generation, url)`. The generation lets a
-    /// newer pick's result win even if an older download finishes later.
+    /// A URL download in flight: `(generation, display_url)`. The
+    /// generation lets a newer pick's result win even if an older download
+    /// finishes later. `display_url` is already redacted (`UrlRequest::
+    /// display`): a balenaCloud-style link's headers can carry a session
+    /// token, which must never reach the screen.
     downloading: Option<(u64, String)>,
     download_generation: u64,
     image_error: Option<String>,
@@ -196,6 +199,22 @@ impl App {
         self.flash.busy()
     }
 
+    /// Opens whatever was passed on the command line as `--image`: a plain
+    /// path, a `http(s)://` URL, or an `etcher://` deep link wrapping one.
+    /// Unlike `open_image`, this resolves the string first so a URL doesn't
+    /// get treated as a (nonexistent) local file path — the same gate the
+    /// "paste a URL" flow and the plain `etcher flash <source>` CLI command
+    /// already go through. An invalid `etcher://` link (one that isn't
+    /// wrapping an `http(s)://` URL) is refused, shown as an image error,
+    /// rather than crashing or silently falling through to a bogus path.
+    pub fn open_initial_image(&mut self, path: PathBuf) {
+        match etcher_image::resolve_source(&path.to_string_lossy()) {
+            Ok(etcher_image::SourceInput::Path(path)) => self.open_image(path),
+            Ok(etcher_image::SourceInput::Url(request)) => self.open_image_url(request),
+            Err(e) => self.image_error = Some(e.message),
+        }
+    }
+
     /// Opens an image in the background; opening may decompress its start.
     pub fn open_image(&mut self, path: PathBuf) {
         self.image_dir = path.parent().map(PathBuf::from);
@@ -216,16 +235,16 @@ impl App {
     /// `Image::open_growing` (the same pipelining the CLI's `etcher flash
     /// <url>` already does). The download keeps running afterward: see
     /// `image_temp`'s doc for how flashing picks it back up.
-    pub fn open_image_url(&mut self, url: String) {
+    pub fn open_image_url(&mut self, request: etcher_image::UrlRequest) {
         self.image_error = None;
         self.download_generation += 1;
         let generation = self.download_generation;
-        self.downloading = Some((generation, url.clone()));
+        self.downloading = Some((generation, request.display()));
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let cancel = etcher_core::CancelToken::new();
             let result = etcher_image::fetch_streaming(
-                &url,
+                &request,
                 std::sync::Arc::new(etcher_core::NullSink),
                 &cancel,
             )

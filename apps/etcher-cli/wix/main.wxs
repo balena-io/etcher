@@ -131,6 +131,23 @@
             </Component>
         </DirectoryRef>
 
+        <!--
+          Registers Etcher as the handler for etcher:// deep links (e.g.
+          balenaCloud's "Flash with Etcher" button). HKMU resolves to HKLM
+          for a per-machine install and HKCU for a per-user one, matching
+          whichever this MSI actually is.
+        -->
+        <DirectoryRef Id='TARGETDIR'>
+            <Component Id='UrlProtocolHandler' Guid='B1E3C9A2-6C45-4B8E-9F2A-7E8D4C3F2A91'>
+                <RegistryKey Root='HKMU' Key='Software\Classes\etcher'>
+                    <RegistryValue Type='string' Value='URL:etcher Protocol'/>
+                    <RegistryValue Name='URL Protocol' Type='string' Value=''/>
+                </RegistryKey>
+                <RegistryValue Root='HKMU' Key='Software\Classes\etcher\shell\open\command'
+                    Type='string' Value='&quot;[#exe0]&quot; gui -- &quot;%1&quot;' KeyPath='yes'/>
+            </Component>
+        </DirectoryRef>
+
         <Feature
             Id='Binaries'
             Title='Application'
@@ -148,6 +165,7 @@
 
             <ComponentRef Id='binary0'/>
             <ComponentRef Id='ApplicationShortcut'/>
+            <ComponentRef Id='UrlProtocolHandler'/>
 
             <Feature
                 Id='Environment'

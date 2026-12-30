@@ -9,4 +9,9 @@ if command -v udevadm >/dev/null 2>&1; then
     udevadm trigger --subsystem-match=usb || true
 fi
 
+# Same for the desktop database, now that the .desktop file is gone too.
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+fi
+
 exit 0

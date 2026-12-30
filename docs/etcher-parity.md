@@ -11,7 +11,7 @@ repeated here.
 | Feature | Status | Notes |
 |---|---|---|
 | Flash a local image to one or more drives | ✅ Done | CLI `--to A --to B`, terminal UI multi-select (Space), GUI's multi-select drive modal. Real USB-stick flash confirmed on macOS (CLI, TUI, GUI) |
-| Flash from a URL, `etcher://` deep links | ✅ Done | All three front ends pipeline the download with the write (2026-12-12) instead of downloading fully first; the TUI/GUI also keep their "Downloading…" status (and, in the GUI, its Cancel button) visible until the download actually finishes or a flash starts |
+| Flash from a URL, `etcher://` deep links | ✅ Done | All three front ends pipeline the download with the write (2026-12-12) instead of downloading fully first; the TUI/GUI also keep their "Downloading…" status (and, in the GUI, its Cancel button) visible until the download actually finishes or a flash starts. `etcher://` also unwraps balenaCloud's actual "Flash with Etcher" format — a percent-encoded JSON request descriptor (`{method, url, headers, data}`, a POST with a bearer-token header), not a bare `http(s)://` URL (found 2026-12-29 when a real balenaCloud link failed; the bare-URL case was the only one tested before) |
 | Decompression: gzip, bzip2, xz, zip (incl. nested), zstd | ✅ Done | zstd is an addition, not in upstream balenaEtcher |
 | DMG images | ❌ Missing | Explicitly refused (`UnsupportedFormat`), not parsed at all |
 | bmap sparse writes | ✅ Done | Unit/integration-tested (skips unmapped ranges, still verifies); not yet proven against a real balenaOS `.bmap` image on physical media |

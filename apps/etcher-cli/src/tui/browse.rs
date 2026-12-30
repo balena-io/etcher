@@ -38,9 +38,9 @@ pub enum Outcome {
     Open,
     Cancelled,
     Picked(PathBuf),
-    /// A typed `http(s)://` or `etcher://` link, already unwrapped to its
-    /// real `http(s)://` URL. Only returned when `allow_url` is set.
-    PickedUrl(String),
+    /// A typed `http(s)://` or `etcher://` link, already resolved to a
+    /// request. Only returned when `allow_url` is set.
+    PickedUrl(etcher_image::UrlRequest),
 }
 
 impl Browser {

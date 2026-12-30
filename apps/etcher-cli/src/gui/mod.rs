@@ -154,6 +154,8 @@
 
 mod clone;
 mod flash;
+#[cfg(target_os = "macos")]
+mod macos_url;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -452,8 +454,11 @@ pub struct App {
     image_temp: Option<etcher_image::StreamingDownload>,
     image_error: Option<String>,
     reading: Option<PathBuf>,
-    /// A URL download in flight: `(generation, url)`. The generation lets a
-    /// newer pick's result win even if an older download finishes later.
+    /// A URL download in flight: `(generation, display_url)`. The
+    /// generation lets a newer pick's result win even if an older download
+    /// finishes later. `display_url` is already redacted (`UrlRequest::
+    /// display`): a balenaCloud-style link's headers can carry a session
+    /// token, which must never reach the screen.
     downloading: Option<(u64, String)>,
     download_generation: u64,
     /// The in-flight download's own `CancelToken` — per the user's direct
@@ -622,7 +627,7 @@ impl App {
         let mut app = Self::bare(tx, rx);
         app.auto_boot_usbboot = auto_boot_usbboot;
         if let Some(path) = initial_image {
-            app.open_image(path);
+            app.open_initial_image(path);
         }
         app
     }
@@ -642,6 +647,24 @@ impl App {
     fn new_without_poller() -> Self {
         let (tx, rx) = mpsc::channel();
         Self::bare(tx, rx)
+    }
+
+    /// Opens whatever was passed on the command line as `--image`, or
+    /// handed in from an OS-level `etcher://` deep link: a plain path, a
+    /// `http(s)://` URL, or an `etcher://` link wrapping one. Unlike
+    /// `open_image`, this resolves the string first so a URL doesn't get
+    /// treated as a (nonexistent) local file path — the same gate the
+    /// "paste a URL" dialog and the plain `etcher flash <source>` CLI
+    /// command already go through. An invalid `etcher://` link (one that
+    /// isn't wrapping an `http(s)://` URL) is refused, shown as an image
+    /// error, rather than crashing or silently falling through to a bogus
+    /// path.
+    fn open_initial_image(&mut self, path: PathBuf) {
+        match etcher_image::resolve_source(&path.to_string_lossy()) {
+            Ok(etcher_image::SourceInput::Path(path)) => self.open_image(path),
+            Ok(etcher_image::SourceInput::Url(request)) => self.open_image_url(request),
+            Err(e) => self.image_error = Some(e.message),
+        }
     }
 
     fn open_image(&mut self, path: PathBuf) {
@@ -671,17 +694,17 @@ impl App {
     /// `Image::open_growing` (the same pipelining the CLI's `etcher flash
     /// <url>` already does). The download keeps running afterward: see
     /// `image_temp`'s doc for how flashing picks it back up.
-    fn open_image_url(&mut self, url: String) {
+    fn open_image_url(&mut self, request: etcher_image::UrlRequest) {
         self.image_error = None;
         self.download_generation += 1;
         let generation = self.download_generation;
-        self.downloading = Some((generation, url.clone()));
+        self.downloading = Some((generation, request.display()));
         let cancel = CancelToken::new();
         self.download_cancel = Some(cancel.clone());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result =
-                etcher_image::fetch_streaming(&url, Arc::new(etcher_core::NullSink), &cancel)
+                etcher_image::fetch_streaming(&request, Arc::new(etcher_core::NullSink), &cancel)
                     .and_then(|download| {
                         let metadata = Image::open_growing(
                             &download.path,
@@ -865,6 +888,29 @@ impl App {
                     }
                 },
             }
+        }
+        #[cfg(target_os = "macos")]
+        for url in macos_url::take_pending() {
+            changed = true;
+            // Never swap the active source mid-write: a link clicked while
+            // a flash is running must not silently steal the window out
+            // from under it. Dropped with a visible notice rather than
+            // queued — by the time a flash finishes, a link from minutes
+            // earlier is unlikely to still be what the user wants.
+            if matches!(self.phase, Phase::Running { .. } | Phase::Authorising) {
+                // Never the raw link: a balenaCloud-style one carries a
+                // session token in its (otherwise invisible) JSON body, and
+                // this is a modal the user sees on screen.
+                let shown = match etcher_image::resolve_source(&url) {
+                    Ok(etcher_image::SourceInput::Url(request)) => request.display(),
+                    _ => "an unrecognized link".to_string(),
+                };
+                self.modal = Modal::Alert(format!(
+                    "Got a link while flashing, so it was ignored: {shown}"
+                ));
+                continue;
+            }
+            self.open_initial_image(PathBuf::from(url));
         }
         if changed {
             self.reassess();
@@ -5049,6 +5095,10 @@ pub fn has_started() -> bool {
 pub fn run(image: Option<PathBuf>, auto_boot_usbboot: bool) -> Result<Exit> {
     #[cfg(windows)]
     free_own_console();
+    // Must happen before `eframe::run_native` (see `macos_url`'s module
+    // doc comment for why registration is deferred internally anyway).
+    #[cfg(target_os = "macos")]
+    macos_url::install();
     STARTED.store(false, Ordering::Relaxed);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -5125,6 +5175,8 @@ fn build_app(
     image: Option<PathBuf>,
     auto_boot_usbboot: bool,
 ) -> App {
+    #[cfg(target_os = "macos")]
+    macos_url::set_context(cc.egui_ctx.clone());
     apply_visuals(&cc.egui_ctx);
     install_fonts(&cc.egui_ctx);
     // The SVG loader behind every `egui::include_image!(...svg)` call in

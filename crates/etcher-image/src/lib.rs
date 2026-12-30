@@ -27,7 +27,8 @@ pub use image::{Image, ImageReader, SourceMetadata};
 pub use meta::{BlockMap, BlockRange, Manifest};
 pub use partition::{Partition, PartitionTable, PartitionTableKind, PartitionType, ReadAt};
 pub use url_source::{
-    SourceInput, StreamingDownload, fetch_streaming, fetch_to_temp, resolve_source,
+    RequestMethod, SourceInput, StreamingDownload, UrlRequest, fetch_streaming, fetch_to_temp,
+    resolve_source,
 };
 
 /// Error message when a zip archive has no disk image in it (same text as etcher-sdk).

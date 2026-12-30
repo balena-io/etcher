@@ -344,12 +344,6 @@ runs:
     # ---------------------------------------------------------------------
     - name: Assemble Etcher.app (both architectures)
       if: runner.os == 'macOS'
-      # Deliberately no CFBundleURLTypes/etcher:// registration here: per
-      # CLAUDE.md, on macOS the scheme would arrive as an Apple Event, which
-      # nothing in this binary handles yet (winit/eframe support unconfirmed).
-      # Registering the scheme without a handler would make the OS hand
-      # clicked etcher:// links to this app only to have it silently drop
-      # them (same as a no-args launch) — worse than not claiming it at all.
       shell: bash
       env:
         VERSION: ${{ steps.version.outputs.version }}
@@ -402,6 +396,17 @@ runs:
           <string>Copyright 2016-2026 Balena Ltd</string>
           <key>NSHighResolutionCapable</key>
           <true/>
+          <key>CFBundleURLTypes</key>
+          <array>
+            <dict>
+              <key>CFBundleURLName</key>
+              <string>io.balena.etcher</string>
+              <key>CFBundleURLSchemes</key>
+              <array>
+                <string>etcher</string>
+              </array>
+            </dict>
+          </array>
         </dict>
         </plist>
         PLIST

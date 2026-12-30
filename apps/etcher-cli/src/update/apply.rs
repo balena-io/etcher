@@ -234,8 +234,11 @@ fn apply_macos(
     let resolved = resolve_assets(notice)?;
     let sums = fetch_text_asset(&resolved.sums.browser_download_url)?;
 
-    let (temp_dir, dmg_path) =
-        etcher_image::fetch_to_temp(&resolved.asset.browser_download_url, events, cancel)?;
+    let (temp_dir, dmg_path) = etcher_image::fetch_to_temp(
+        &etcher_image::UrlRequest::get(resolved.asset.browser_download_url.as_str()),
+        events,
+        cancel,
+    )?;
     verify_checksum(&dmg_path, &resolved.asset.name, &sums)?;
 
     let mount_point = temp_dir.path().join("mount");
@@ -382,8 +385,11 @@ fn apply_windows(
     let resolved = resolve_assets(notice)?;
     let sums = fetch_text_asset(&resolved.sums.browser_download_url)?;
 
-    let (temp_dir, msi_tmp) =
-        etcher_image::fetch_to_temp(&resolved.asset.browser_download_url, events, cancel)?;
+    let (temp_dir, msi_tmp) = etcher_image::fetch_to_temp(
+        &etcher_image::UrlRequest::get(resolved.asset.browser_download_url.as_str()),
+        events,
+        cancel,
+    )?;
     verify_checksum(&msi_tmp, &resolved.asset.name, &sums)?;
 
     // Moved out of `temp_dir` before it drops (which deletes everything

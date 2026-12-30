@@ -106,6 +106,17 @@ enum Command {
         /// tight loop.
         #[arg(long)]
         auto_boot_usbboot: bool,
+        /// How the Linux `.desktop` file and the Windows protocol-handler
+        /// registry key (see `assets/gui/linux/io.balena.etcher.desktop`
+        /// and `wix/main.wxs`) hand a clicked `etcher://` link to this
+        /// binary: as a single trailing argument after `--`, not as
+        /// `--image`'s value. That's deliberate, not cosmetic — `--` makes
+        /// clap stop parsing flags, so a link containing a literal `"`
+        /// that breaks out of the WiX command line's quoting lands here as
+        /// one more rejected positional instead of being parsed as
+        /// `--auto-boot-usbboot` or some other flag.
+        #[arg(last = true)]
+        link: Option<String>,
     },
     /// Installs the WinUSB driver this build was shipped with, covering
     /// every known Raspberry Pi boot-ROM device id (internal — triggered by
@@ -300,7 +311,14 @@ fn run(cli: &Cli) -> ExitCode {
         Command::Gui {
             image,
             auto_boot_usbboot,
-        } => gui::run(image.clone(), *auto_boot_usbboot),
+            link,
+        } => {
+            // `link` (after `--`) wins over `--image` when both are somehow
+            // given: it's how the OS protocol handlers (desktop file/WiX)
+            // invoke this, so it reflects what the user actually clicked.
+            let source = link.clone().map(PathBuf::from).or_else(|| image.clone());
+            gui::run(source, *auto_boot_usbboot)
+        }
         Command::Helper {
             connect,
             token_file,
@@ -540,17 +558,21 @@ fn resolve_cli_source(
 ) -> Result<(PathBuf, Option<tempfile::TempDir>), EtcherError> {
     match etcher_image::resolve_source(&source.to_string_lossy())? {
         SourceInput::Path(path) => Ok((path, None)),
-        SourceInput::Url(url) => {
+        SourceInput::Url(request) => {
             let cancel = CancelToken::new();
             let (dir, path) = match (json, stdout_progress) {
-                (true, true) => {
-                    etcher_image::fetch_to_temp(&url, &NdjsonSink::new(std::io::stdout()), &cancel)?
-                }
-                (true, false) => {
-                    etcher_image::fetch_to_temp(&url, &NdjsonSink::new(std::io::stderr()), &cancel)?
-                }
+                (true, true) => etcher_image::fetch_to_temp(
+                    &request,
+                    &NdjsonSink::new(std::io::stdout()),
+                    &cancel,
+                )?,
+                (true, false) => etcher_image::fetch_to_temp(
+                    &request,
+                    &NdjsonSink::new(std::io::stderr()),
+                    &cancel,
+                )?,
                 (false, _) => {
-                    etcher_image::fetch_to_temp(&url, &human::StagePrinter::new(), &cancel)?
+                    etcher_image::fetch_to_temp(&request, &human::StagePrinter::new(), &cancel)?
                 }
             };
             Ok((path, Some(dir)))
@@ -639,12 +661,12 @@ fn run_flash(args: &FlashArgs, json: bool) -> Result<Exit, EtcherError> {
     }
     let (image, _opened) = match etcher_image::resolve_source(&args.source.to_string_lossy())? {
         SourceInput::Path(path) => (Image::open(&path)?, Opened::Local),
-        SourceInput::Url(url) => {
+        SourceInput::Url(request) => {
             let events = match &json_events {
                 Some(sink) => sink.clone(),
                 None => Arc::new(human::StagePrinter::new()),
             };
-            let download = etcher_image::fetch_streaming(&url, events, &cancel)?;
+            let download = etcher_image::fetch_streaming(&request, events, &cancel)?;
             let image =
                 Image::open_growing(&download.path, download.state.clone(), download.total)?;
             (image, Opened::Streaming(download))
@@ -1178,4 +1200,51 @@ fn schema() -> Result<Exit, EtcherError> {
         serde_json::to_string_pretty(&schemas).expect("schemas serialise")
     );
     Ok(Exit::Success)
+}
+
+#[cfg(all(test, feature = "gui"))]
+mod gui_link_arg_tests {
+    use super::*;
+
+    /// `gui --` (no link at all): the plain Linux `.desktop`/WiX launch with
+    /// an empty `%u`, or just someone typing `etcher gui --` by hand. Must
+    /// still open the GUI with no image preselected, not error out — this
+    /// is the ordinary app-launcher path, not just the deep-link one.
+    #[test]
+    fn gui_with_trailing_dashes_and_no_link_parses() {
+        let cli = Cli::try_parse_from(["etcher", "gui", "--"]).expect("parses");
+        match cli.command {
+            Some(Command::Gui { link, .. }) => assert_eq!(link, None),
+            _ => panic!("expected Command::Gui"),
+        }
+    }
+
+    /// The real deep-link shape: one URL after `--`.
+    #[test]
+    fn gui_with_one_link_after_dashes_parses() {
+        let cli = Cli::try_parse_from(["etcher", "gui", "--", "etcher://x"]).expect("parses");
+        match cli.command {
+            Some(Command::Gui { link, .. }) => {
+                assert_eq!(link.as_deref(), Some("etcher://x"))
+            }
+            _ => panic!("expected Command::Gui"),
+        }
+    }
+
+    /// A link containing a literal `"` that broke out of the WiX command
+    /// line's quoting, smuggling in an extra flag — must be rejected, not
+    /// silently accepted as `--auto-boot-usbboot`: everything after `--` is
+    /// positional, and `link` only takes one value.
+    #[test]
+    fn gui_with_smuggled_flag_after_dashes_is_rejected() {
+        let result = Cli::try_parse_from([
+            "etcher",
+            "gui",
+            "--",
+            "etcher://x",
+            "--auto-boot-usbboot",
+            "",
+        ]);
+        assert!(result.is_err(), "expected a parse error");
+    }
 }

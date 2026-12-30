@@ -81,7 +81,7 @@ pub fn run(image: Option<PathBuf>, json: bool) -> Result<Exit> {
     spawn_update_check(tx.clone());
     let mut app = app::App::new(tx);
     if let Some(path) = image {
-        app.open_image(path);
+        app.open_initial_image(path);
     }
     let mut terminal = ratatui::try_init().map_err(|e| {
         ratatui::restore();

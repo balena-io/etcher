@@ -131,6 +131,34 @@ windows-sys = { version = "0.61", optional = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# `etcher://` deep links on macOS arrive as a Carbon-era `GURL` Apple Event,
+# not through winit/eframe (neither has any `application:openURLs:`/
+# NSApplicationDelegate support at all — confirmed from winit 0.30.13's own
+# source: it installs its own `NSApplicationDelegate` in
+# `platform_impl/macos/event_loop.rs`, so replacing it with a custom one, as
+# a naive `application:openURLs:` delegate would, breaks every window/app
+# lifecycle event winit itself relies on). `NSAppleEventManager` sidesteps
+# that entirely: it's an independent, delegate-free registration, see
+# `gui/macos_url.rs`. Pinned to whatever `eframe`'s own dependency tree
+# already resolves (`cargo tree -i objc2`, 2026-12-28), so this adds no new
+# version into the build, just a direct dependency on one already there.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+block2 = "0.6.2"
+objc2-foundation = { version = "0.3.2", features = [
+    "NSAppleEventManager",
+    "NSAppleEventDescriptor",
+    "NSNotification",
+    "NSOperation",
+    "NSString",
+    "block2",
+    "objc2-core-services",
+] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSApplication",
+] }
+
 # --- Linux packaging (`cargo deb` / `cargo generate-rpm`, via the rewritten
 # `.github/actions/publish/action.yml`). Both built with `--features gui`
 # (added to the `tui`-on default), so the one shared binary gets the CLI,
@@ -196,11 +224,17 @@ if command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules || true
     udevadm trigger --subsystem-match=usb || true
 fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+fi
 """
 post_uninstall_script = """
 if command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules || true
     udevadm trigger --subsystem-match=usb || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
 fi
 """
 # cargo-generate-rpm's own `$auto`-equivalent (`auto-req`) only sees ELF
