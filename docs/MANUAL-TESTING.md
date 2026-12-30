@@ -1,98 +1,84 @@
 # Manual Testing
 
-This document describes a high-level script of manual tests to check for. We
-should aim to replace items on this list with automated Spectron test cases.
+A script of manual tests for behavior that's hardware-dependent, interactive, or otherwise impractical to fully automate — real drives, privilege prompts, GUI rendering. Automated coverage already exists elsewhere and isn't duplicated here: `cargo test` (format/constraint/pipeline unit and integration tests, snapshot tests of the `--json` NDJSON contract), the loop-device/`hdiutil` e2e tests (`apps/etcher-cli/tests/e2e_*.rs`), and the GUI's own headless layout tests plus `egui_kittest` pixel-diff snapshots (`apps/etcher-cli/src/gui/{snapshot,pixel}_tests.rs`, see `scripts/update-gui-snapshots.sh`). There is no Spectron (or equivalent) end-to-end UI test harness for any of the three front ends, so interactive flows below do need a real run.
 
-## Image Selection
+There are three front ends over the same library crates — the CLI, the terminal UI, and the native GUI — with meaningfully different interaction models, so most sections below call out which front end(s) they apply to.
 
-- [ ] Cancel image selection dialog
-- [ ] Select an unbootable image (without a partition table), and expect a
-      sensible warning
-- [ ] Attempt to select a ZIP archive with more than one image
-- [ ] Attempt to select a tar archive (with any compression method)
-- [ ] Change image selection
-- [ ] Select a Windows image, and expect a sensible warning
-
-## Drive Selection
-
-- [ ] Open the drive selection modal
-- [ ] Switch drive selection
-- [ ] Insert a single drive, and expect auto-selection
-- [ ] Insert more than one drive, and don't expect auto-selection
-- [ ] Insert a locked SD Card and expect a warning
-- [ ] Insert a too small drive and expect a warning
-- [ ] Put an image into a drive and attempt to flash the image to the drive
-      that contains it
-- [ ] Attempt to flash a compressed image (for which we can get the
-      uncompressed size) into a drive that is big enough to hold the compressed
-      image, but not big enough to hold the uncompressed version
-- [ ] Enable "Unsafe Mode" and attempt to select a system drive
-- [ ] Enable "Unsafe Mode", and if there is only one system drive (and no
-      removable ones), don't expect autoselection
-
-## Image Support
-
-Run the following tests with and without validation enabled:
+## Source selection
 
 - [ ] Flash an uncompressed image
-- [ ] Flash a Bzip2 image
-- [ ] Flash a XZ image
-- [ ] Flash a ZIP image
-- [ ] Flash a GZ image
-- [ ] Flash a DMG image
-- [ ] Flash an image whose size is not a multiple of 512 bytes
-- [ ] Flash a compressed image whose size is not a multiple of 512 bytes
-- [ ] Flash an archive whose image size is not a multiple of 512 bytes
-- [ ] Flash an archive image containing a logo
-- [ ] Flash an archive image containing a blockmap file
-- [ ] Flash an archive image containing a manifest metadata file
+- [ ] Flash a gzip, bzip2, xz, and zstd image
+- [ ] Flash a zip image, including one nested inside another compressed format
+- [ ] Flash a zip archive containing more than one file; expect Etcher to pick the largest entry automatically (there's no "choose which image" dialog)
+- [ ] Attempt to flash a DMG image; expect it to be refused outright (`UnsupportedFormat`), not silently misread
+- [ ] Flash an image whose size is not a multiple of 512 bytes, compressed and uncompressed
+- [ ] Flash an archive image containing a `.meta/image.bmap` (sparse write) and one containing a `.meta/manifest.json` (recommended drive size)
+- [ ] Flash a balenaOS image and confirm `image inspect`/the UI shows its device type and version, read from the boot partition
+- [ ] (CLI, terminal UI) Select/pass a path that doesn't exist or isn't readable; expect a clear error, not a panic
+- [ ] (CLI, terminal UI, GUI) Flash from an `http(s)://` URL; on all three front ends, confirm the write starts before the whole download has finished (pipelined), by watching the destination file/drive grow while the download is still in progress; confirm Cancel still works while the download itself is in progress, not just once a flash has started
+- [ ] Flash an `etcher://` deep link from the CLI (`etcher flash etcher://https://...`); note this only works passed as an actual argument today — there is no OS-level `etcher://` handler registered yet, so a browser or another app does not know to launch Etcher for one
 
-## Flashing Process
+## Drive selection
 
-- [ ] Unplug the drive during flash or validation
-- [ ] Click "Flash", cancel elevation dialog, and click "Flash" again
-- [ ] Start flashing an image, try to close Etcher, cancel the application
-      close warning dialog, and check that Etcher continues to flash the image
+- [ ] (terminal UI, GUI) Open the drive picker with zero, one, and several candidate drives attached
+- [ ] (terminal UI) Multi-select several drives with Space, then confirm with Enter; confirm Enter alone (nothing checked) falls back to "just the highlighted row"
+- [ ] (GUI) Multi-select several drives in the drive modal
+- [ ] Insert a locked (write-protected) drive and expect the "Locked" status to refuse it
+- [ ] Select a drive smaller than the image ("Too small") and one smaller than the image's recommended size but still big enough ("Not recommended" warning, not a refusal)
+- [ ] Select a drive the image file itself lives on ("Source drive"), and confirm it's refused
+- [ ] Select an unusually large (> 128 GB) drive and confirm the "Large drive" warning appears but doesn't block the flash
+- [ ] Select a drive that looks like a system/internal drive; confirm it's refused by default, and that the CLI's `--allow-system-drive` (or the GUI's confirm-flash modal, which appears automatically for a dangerous destination) is required to proceed
+- [ ] Select several drives where only one is a system drive; confirm the whole flash is still treated as "dangerous" (GUI: `allow_system` is true if *any* selected drive is)
 
-### Child Writer
+## Flashing process
 
-- [ ] Kill the child writer process (i.e. with `SIGINT` or `SIGKILL`), and
-      check that the UI reacts appropriately
-- [ ] Close the application while flashing using the window manager close icon
-- [ ] Close the application while flashing using the OS keyboard shortcut
-- [ ] Close the application from the terminal using Ctrl-C while flashing
-- [ ] Force kill the application (using a process monitor tool, etc)
+- [ ] Unplug the destination drive mid-flash or mid-verify; expect a clear per-destination failure, and (with several destinations) confirm the others keep writing
+- [ ] (CLI) Omit `--yes` for a destructive flash/clone; expect a refusal naming the destination, not a silent no-op
+- [ ] (CLI) Run with `--no-verify` and confirm no read-back/checksum step happens
+- [ ] Flash to several destinations at once and confirm one destination's failure doesn't stop the others
+- [ ] Flash a bmap-carrying image and confirm progress still reaches 100% even though unmapped ranges are skipped
 
-In all these cases, the child writer process should not remain alive. Note that
-in some systems you need to open your process monitor tool of choice with extra
-permissions to see the elevated child writer process.
+## Privilege / elevation
 
-## GUI
+Behavior differs per OS — see `docs/architecture.md`'s privilege-model section for the design.
 
-- [ ] Close application from the terminal using Ctrl-C while the application is
-      idle
-- [ ] Click footer links that take you to an external website
-- [ ] Attempt to change image or drive selection while flashing
-- [ ] Go to the settings page while flashing and come back
-- [ ] Flash consecutive images without closing the application
-- [ ] Remove the selected drive right before clicking "Flash"
-- [ ] Minimize the application
-- [ ] Start the application given no internet connection
+- [ ] **macOS:** flash as a non-root user; confirm the `authopen`/Touch ID (or password) prompt appears, and cancelling it surfaces a clear "cancelled" error rather than a generic failure
+- [ ] **Linux (terminal UI/CLI):** confirm `sudo` prompts in the same terminal; reject it and confirm a clean cancellation
+- [ ] **Linux (GUI):** confirm `pkexec`'s graphical prompt appears; test with no polkit authentication agent running and confirm the error names that as the likely cause, rather than a bare exit code
+- [ ] **Windows:** confirm the UAC prompt appears (terminal UI and CLI); reject it and confirm a clean cancellation
+- [ ] Already running as root/Administrator: confirm no prompt appears at all, on every OS
 
-## Success Banner
+## Clone
 
-- [ ] Click an external link on the success banner (with and without internet
-      connection)
+- [ ] Clone a real drive to a file, and a real drive to another drive
+- [ ] Attempt to clone a drive to itself (`--from` and `--to` the same device); expect a refusal
+- [ ] Attempt to clone a drive to a file that lives on that same drive's own mounted filesystem; expect a refusal
 
-## Elevation Prompt
+## Raspberry Pi usbboot
 
-- [ ] Flash an image as `root`/administrator
-- [ ] Reject elevation prompt
-- [ ] Put incorrect elevation prompt password
-- [ ] Unplug the drive during elevation
+- [ ] Attach a Compute Module (CM1/CM3 generation, and separately a CM4) in USB boot-loader mode; confirm it's detected and brought up as an ordinary drive
+- [ ] On a machine with no cached copy of the legacy `kernel.img`/`kernel7.img` yet, boot a CM1/CM3-generation device and confirm the lazy fetch happens (network required the first time only — check it isn't re-downloaded on a second run)
+- [ ] Attach a CM5-generation device; confirm it's detected but refused with a clear "unsupported" error, not a hang or a crash
 
-## Unmounting
+## Auto-update
 
-- [ ] Disable unmounting and flash an image
-- [ ] Flash an image with a file system that is readable by the host OS, and
-      check that is unmounted correctly
+- [ ] (CLI) `etcher update` with a newer release published; confirm it's detected, and that `--yes` installs and verifies the downloaded asset against its published `SHA256SUMS` line before applying it
+- [ ] (terminal UI, GUI) Confirm the update notice appears when a newer release exists, and that it's just a notice — nothing downloads or installs without explicit action
+- [ ] Set `ETCHER_DISABLE_UPDATE_CHECK` and confirm no check happens on any front end
+- [ ] (GUI only) Toggle "Automatically check for updates" off in the Settings panel and confirm it's actually persisted across a restart; the terminal UI has no equivalent toggle, only the env var
+
+## Terminal UI specifics
+
+- [ ] Open bare `etcher` in a real terminal; confirm it opens the terminal UI, not the GUI or a usage error
+- [ ] Run `etcher` or `etcher tui` with no TTY on stdin/stdout, or with `--json`; confirm a clean precondition error, not a ratatui panic
+- [ ] Close the terminal (not the app) mid-flash; confirm the elevated helper doesn't linger as an orphaned process
+- [ ] Ctrl-C the terminal UI while idle and while flashing; confirm it exits cleanly in both cases
+
+## GUI specifics
+
+- [ ] Launch by double-clicking the packaged app (macOS `.app`, Linux `.desktop`, Windows shortcut) with no terminal attached at all; confirm it opens the GUI, not a hang
+- [ ] On Linux, launch with no `DISPLAY`/`WAYLAND_DISPLAY` set (e.g. over a bare SSH session); confirm it fails fast with a clear message within a few seconds, not an indefinite hang
+- [ ] Open the Settings panel (gear icon); confirm the two cosmetic toggles ("Anonymously report errors", the always-on trim toggle) do nothing functionally, while "Automatically check for updates" is real and persists
+- [ ] Attempt to change the image or drive selection while a flash is in progress
+- [ ] Flash consecutive images without restarting the app
+- [ ] Remove the selected drive right before confirming the flash

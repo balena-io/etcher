@@ -4,103 +4,66 @@ This document is meant to serve as a guide for maintainers to perform common tas
 
 ## Releasing
 
-### Release Types
+Releases are automated end to end by [Flowzone][flowzone] (`.github/workflows/flowzone.yml`); there is no manual packaging or upload step in normal operation.
 
-- **draft**: A continues snapshot of current master, made by the CI services
-- **pre-release** (default): A continues snapshot of current master, made by the CI services
-- **release**: Full releases
+### How a release happens
 
-Draft release is created from each PR, tagged with the branch name.
-All merged PR will generate a new tag/version as a _pre-release_.
-Mark the pre-release as final when it is necessary, then distribute the packages in alternative channels as necessary.
+1. **Versioning.** Every PR's commits must follow [COMMIT-GUIDELINES.md](COMMIT-GUIDELINES.md) (a `Change-Type: patch|minor|major` footer, or a `<type>:` subject prefix). `versionbot` reads these to bump `Cargo.toml`'s workspace version and append to `.versionbot/CHANGELOG.yml` automatically — there's nothing to do by hand here.
+2. **Build and test on every PR.** `flowzone.yml` runs on `pull_request`/`pull_request_target` across a 3-OS matrix (`ubuntu-22.04`, `windows-2022`, `macos-latest-xlarge`). Flowzone's own Rust project-type detection (triggered by the root `Cargo.toml`) runs `cargo fmt`, `cargo clippy` and `cargo test`; there's no custom test action to maintain here.
+3. **Publish on merge.** When a PR is merged, Flowzone checks out the versioned commit and runs `.github/actions/publish/action.yml` on each OS in the matrix, which:
+   - builds `etcher` in release mode with the `gui` feature (so the one binary has the CLI, the terminal UI and the native GUI);
+   - **Linux:** packages it as `.deb` (`cargo deb`), `.rpm` (`cargo generate-rpm`) and an AppImage (`linuxdeploy`); also stages the two legacy Raspberry Pi `usbboot` kernel images (`kernel.img`/`kernel7.img`) as release assets, since `crates/etcher-usbboot/src/fetch.rs` downloads them lazily from this project's own GitHub release rather than embedding them — bump both the pinned commit/SHA-256s there and in this step together if upstream's blobs ever change;
+   - **Windows:** builds a `.msi` with `cargo wix`, then code-signs both `etcher.exe` and the `.msi` via DigiCert Signing Manager (`smctl`/`signtool`);
+   - **macOS:** cross-builds both `aarch64-apple-darwin` and `x86_64-apple-darwin` on one runner, assembles `Etcher.app` by hand, codesigns and notarizes it (`codesign` + `xcrun notarytool` + `stapler`), then builds a Finder-background `.dmg` (`dmgbuild`, `assets/dmg/settings.py`) and codesigns/notarizes that too — Apple requires the distributed artifact itself to carry notarization, not just the `.app` inside it;
+   - uploads everything, plus a `SHA256SUMS.*.txt` per platform, as a `gh-release-*` build artifact, which Flowzone collects into the GitHub release.
+4. **WinGet.** `.github/workflows/winget.yml` fires on `release: released` and submits the `.msi` to the `Balena.Etcher` WinGet manifest automatically (`vedantmgoyal2009/winget-releaser`) — no manual `winget-pkgs` PR needed for a normal release.
 
-#### Preparation
+### Before merging a release-worthy PR
 
-- [Prepare the new version](#preparing-a-new-version)
-- [Generate build artifacts](#generating-binaries) (binaries, archives, etc.)
-- [Draft a release on GitHub](https://github.com/balena-io/etcher/releases)
-  - Upload build artifacts to GitHub release draft
+- [Manually test](MANUAL-TESTING.md) anything the automated suite can't reasonably cover on your own machine — real drive writes, privilege escalation (`authopen`/`sudo`/`pkexec`/UAC), GUI rendering — on whichever OS you have available. CI's matrix covers build/lint/unit tests on all three OSes, not hardware-dependent behavior.
+- If you can, pull down the artifacts Flowzone produces for the PR (same `gh-release-*` naming the merged build uses) and sanity-check the signed binary before it goes out, rather than only after release.
 
-#### Testing
+### Secrets this pipeline needs
 
-- Test the prepared release and build artifacts properly on **all supported operating systems** to prevent regressions that went uncaught by the CI tests (see [MANUAL-TESTING.md](MANUAL-TESTING.md))
-- If regressions or other issues arise, create issues on the repository for each one, and decide whether to fix them in this release (meaning repeating the process up until this point), or to follow up with a patch release
+All consumed via `fromJSON(inputs.secrets)` in `publish/action.yml`, managed through Flowzone/GitHub's org secrets — not something to set locally:
 
-#### Publishing
+- Apple: `APPLE_SIGNING` (+ password), `XCODE_APP_LOADER_EMAIL`/`_PASSWORD`/`_TEAM_ID` (notarization).
+- Windows/DigiCert: `SM_CLIENT_CERT_FILE_B64`/`_PASSWORD`, `SM_HOST`, `SM_API_KEY`, `SM_CODE_SIGNING_CERT_SHA1_HASH`.
+- `WINGET_PAT` (winget.yml only).
 
-- [Publish release draft on GitHub](https://github.com/balena-io/etcher/releases)
-- [Post release note to forums](https://forums.balena.io/c/etcher)
-- [Submit Windows binaries to Symantec for whitelisting](#submitting-binaries-to-symantec)
-- [Update the website](https://github.com/balena-io/etcher-homepage)
-- Wait 2-3 hours for analytics (Sentry) to trickle in and check for elevated error rates, or regressions
-- If regressions arise; pull the release, and release a patched version, else:
-- [Upload deb & rpm packages to Cloudfront](#uploading-packages-to-cloudfront)
-- Post changelog with `#release-notes` tag on internal chat
-- If this release packs noteworthy major changes:
-  - Write a blog post about it, and / or
-  - Write about it to the Etcher mailing list
+### Dealing with a problematic release
 
-### Generating binaries
+If a release goes out with a serious regression:
 
-**Environment**
+1. Mark the GitHub release as a pre-release (or delete it outright) and, if a tag was pushed, consider deleting that too — this is the one place Etcher's distribution lives now; there is no separate S3 bucket, Bintray project or CDN to also clean up.
+2. If it already reached WinGet, you'll need a follow-up PR against [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs) to pull or supersede the manifest — `winget-releaser` only pushes forward on a new release, it doesn't revert one.
+3. Ship the fix as a new patch release through the normal flow above rather than trying to amend the bad one in place.
+4. Post a note on the [Etcher forum][balena-forum-etcher] either way, so users mid-download know what happened.
 
-Make sure to set the analytics tokens when generating production release binaries:
+### Generating binaries locally (without pushing a release)
 
-```bash
-export ANALYTICS_SENTRY_TOKEN="xxxxxx"
+Useful for reproducing a packaging problem without waiting on CI:
+
+```sh
+# The binary itself (every front end)
+cargo build --release -p etcher-cli --features gui
+
+# Linux packages
+cargo install cargo-deb cargo-generate-rpm --locked
+cargo deb -p etcher-cli --no-build --no-strip
+cargo generate-rpm -p apps/etcher-cli
+
+# Windows installer (needs the WiX Toolset)
+cargo install cargo-wix --locked
+cargo wix -p etcher-cli --no-build --nocapture
+
+# macOS .dmg (needs dmgbuild: python3 -m pip install dmgbuild)
+dmgbuild -s assets/dmg/settings.py -D app=<path to Etcher.app> \
+  -D icon=assets/icon.icns -D background=assets/dmg/background.png \
+  "Etcher" Etcher.dmg
 ```
 
-#### Linux
+None of this signs or notarizes anything — that needs the real Apple/DigiCert credentials above, which only exist in CI. A locally built `.app`/`.msi` is fine for testing packaging layout, but macOS Gatekeeper and Windows SmartScreen will both flag an unsigned binary as untrusted.
 
-##### Clean dist folder
-
-Delete `.webpack` and `out/`.
-
-##### Generating artifacts
-
-The artifacts are generated by the CI and published as draft-release or pre-release.
-Etcher is built with electron-forge. Run:
-
-```
-npm run make
-```
-
-Our CI will appropriately sign artifacts for macOS and some Windows targets.
-
-### Uploading packages to Cloudfront
-
-Log in to cloudfront and upload the `rpm` and `deb` files.
-
-### Dealing with a Problematic Release
-
-There can be times where a release is accidentally plagued with bugs. If you
-released a new version and notice the error rates are higher than normal, then
-revert the problematic release as soon as possible, until the bugs are fixed.
-
-You can revert a version by deleting its builds from the S3 bucket and Bintray.
-Refer to the `Makefile` for the up to date information about the S3 bucket
-where we push builds to, and get in touch with the balena.io operations team to
-get write access to it.
-
-The Etcher update notifier dialog and the website only show the a certain
-version if all the expected files have been uploaded to it, so deleting a
-single package or two is enough to bring down the whole version.
-
-Use the following command to delete files from S3:
-
-```bash
-aws s3api delete-object --bucket <bucket name> --key <file name>
-```
-
-The Bintray dashboard provides an easy way to delete a version's files.
-
-### Submitting binaries to Symantec
-
-- [Report a Suspected Erroneous Detection](https://submit.symantec.com/false_positive/standard/)
-- Fill out form:
-  - **Select Submission Type:** "Provide a direct download URL"
-  - **Name of the software being detected:** Etcher
-  - **Name of detection given by Symantec product:** WS.Reputation.1
-  - **Contact name:** Balena.io Ltd
-  - **E-mail address:** hello@etcher.io
-  - **Are you the creator or distributor of the software in question?** Yes
+[flowzone]: https://github.com/product-os/flowzone
+[balena-forum-etcher]: https://forums.balena.io/c/etcher

@@ -131,3 +131,5 @@ yalc.lock
 *.new.png
 *.diff.png
 *.old.png
+# Local Claude Code project instructions (not shared via git)
+/CLAUDE.md
