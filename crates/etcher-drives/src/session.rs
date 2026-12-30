@@ -36,8 +36,9 @@ impl WriteSession {
         platform::open_device(&self.drive)
     }
 
-    /// Re-reads the partition table and unmounts anything the OS auto-mounted
-    /// from the new image (Etcher's "unmount on success").
+    /// Unmounts anything the OS auto-mounted from the new image (Etcher's
+    /// "unmount on success"); on Windows, which never auto-mounts without
+    /// being asked, this is a no-op.
     pub fn end(self) {
         platform::after_write(&self.drive);
     }

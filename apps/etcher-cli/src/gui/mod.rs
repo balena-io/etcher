@@ -4755,6 +4755,8 @@ pub fn has_started() -> bool {
 /// 800×480, not resizable — Etcher's own fixed size (`settings.ts`'s
 /// `DEFAULT_WIDTH`/`DEFAULT_HEIGHT`), confirmed from a real build.
 pub fn run(image: Option<PathBuf>) -> Result<Exit> {
+    #[cfg(windows)]
+    free_own_console();
     STARTED.store(false, Ordering::Relaxed);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -4768,7 +4770,18 @@ pub fn run(image: Option<PathBuf>) -> Result<Exit> {
             // header's real `paddingTop: 16px` (see `App::header`).
             .with_fullsize_content_view(true)
             .with_titlebar_shown(false)
-            .with_title_shown(false),
+            .with_title_shown(false)
+            // Without this, eframe falls back to its own default icon
+            // (`eframe::icon_data::from_png_bytes` on its bundled
+            // `data/icon.png`) — the egui logo, not Etcher's, shown
+            // wherever the OS represents the window (the Windows taskbar,
+            // the macOS Dock, a Linux window switcher).
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!(
+                    "../../../../assets/iconset/256x256.png"
+                ))
+                .expect("the app icon is a valid PNG"),
+            ),
         ..Default::default()
     };
     eframe::run_native(
@@ -4778,6 +4791,37 @@ pub fn run(image: Option<PathBuf>) -> Result<Exit> {
     )
     .map_err(|e| etcher_core::EtcherError::new(etcher_core::ErrorCode::Io, e.to_string()))?;
     Ok(Exit::Success)
+}
+
+/// `etcher.exe` is a console-subsystem binary (needed so `etcher flash`
+/// etc. behave like an ordinary program from a terminal), so the Start Menu
+/// shortcut (`etcher.exe gui`, see `wix/main.wxs`) makes Windows allocate it
+/// a brand-new console, which flashes up as an empty window behind the GUI.
+/// Detach and hide it, but only when it is ours alone: if `gui` was run
+/// from an actual terminal, [`GetConsoleProcessList`] also lists that
+/// shell, and freeing a console out from under the person's own terminal
+/// would be the wrong trade for the much rarer case of someone typing
+/// `etcher gui` themselves.
+#[cfg(windows)]
+fn free_own_console() {
+    use windows_sys::Win32::System::Console::{
+        FreeConsole, GetConsoleProcessList, GetConsoleWindow,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+
+    let mut pids = [0u32; 2];
+    // SAFETY: valid buffer and length.
+    let attached = unsafe { GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) };
+    if attached == 1 {
+        // SAFETY: no arguments.
+        let window = unsafe { GetConsoleWindow() };
+        if !window.is_null() {
+            // SAFETY: a valid window handle.
+            unsafe { ShowWindow(window, SW_HIDE) };
+        }
+        // SAFETY: no arguments.
+        unsafe { FreeConsole() };
+    }
 }
 
 /// The real app's creation-context setup (visuals, fonts, the SVG loader),

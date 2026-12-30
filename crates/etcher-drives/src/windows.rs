@@ -11,6 +11,9 @@ use std::fs::File;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::ptr::null_mut;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use etcher_core::{ErrorCode, EtcherError, Result};
 use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
@@ -346,40 +349,93 @@ fn disk_number(drive: &Drive) -> Result<u32> {
         })
 }
 
-/// Locked volume handles. The locks last as long as the handles stay open,
-/// so they are held for the whole write.
+/// Locked volume handles, plus a background thread that keeps re-locking
+/// this disk's volumes for as long as `Prepared` stays alive (see
+/// `prepare_for_write`'s doc comment on why one pass right after clearing
+/// the partition table is not enough). Dropping this stops that thread and
+/// releases every lock, which is only safe to do once the write is over.
 pub(crate) struct Prepared {
     _locks: Vec<OwnedHandle>,
+    stop: Arc<AtomicBool>,
+    watcher: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(watcher) = self.watcher.take() {
+            let _ = watcher.join();
+        }
+    }
+}
+
+/// Locks and dismounts one volume, retrying the lock briefly since
+/// something may hold it just for a moment (indexer, antivirus, Explorer
+/// probing a disk that just went raw).
+fn lock_and_dismount(volume: &Volume) -> Result<OwnedHandle> {
+    let handle = open(&volume.name, GENERIC_READ | GENERIC_WRITE, 0)
+        .map_err(|e| access_error(&volume.name, e))?;
+    let mut locked = false;
+    for attempt in 0..10 {
+        if ioctl(&handle, FSCTL_LOCK_VOLUME, None, &mut []).is_ok() {
+            locked = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200 * (attempt + 1)));
+    }
+    if !locked {
+        return Err(EtcherError::new(
+            ErrorCode::Io,
+            format!(
+                "could not lock {} ({}); close programs using the drive",
+                volume.paths.join(", "),
+                volume.name
+            ),
+        ));
+    }
+    ioctl(&handle, FSCTL_DISMOUNT_VOLUME, None, &mut [])
+        .map_err(|e| EtcherError::io(format!("dismounting {}", volume.name), e))?;
+    Ok(handle)
+}
+
+/// Clearing a disk's partition table does not make its volumes disappear by
+/// name: confirmed empirically, the same `\\?\Volume{GUID}` that named the
+/// old boot partition keeps naming *something* on that disk for as long as
+/// the write runs, even though `prepare_for_write` already locked and
+/// dismounted it. What changes underneath is the device the mount manager
+/// actually resolves that name to — once the old partition is deleted, the
+/// name starts resolving to a fresh "RAW" whole-disk volume Windows makes
+/// for the now-unpartitioned disk, a different, unlocked device our
+/// original lock (taken on the old partition) does not cover. Comparing
+/// volume names before and after the clear can never see this swap, since
+/// the name never changes; the only way to tell a volume is newly
+/// unprotected is to try locking it again regardless of its name. A lock
+/// that fails is not an error here — it almost always just means the name
+/// still resolves to the device this function already locked above.
+fn relock_disk_volumes(disk: u32, held: &mut Vec<OwnedHandle>) {
+    for volume in volumes().into_iter().filter(|v| v.disks.contains(&disk)) {
+        if let Some(handle) = try_lock_and_dismount(&volume) {
+            held.push(handle);
+        }
+    }
+}
+
+/// Like [`lock_and_dismount`], but a single attempt, and a lock failure is
+/// reported rather than retried or turned into an error: see
+/// [`relock_disk_volumes`] for why that is the right call for a volume that
+/// may already be locked by this same process.
+fn try_lock_and_dismount(volume: &Volume) -> Option<OwnedHandle> {
+    let handle = open(&volume.name, GENERIC_READ | GENERIC_WRITE, 0).ok()?;
+    ioctl(&handle, FSCTL_LOCK_VOLUME, None, &mut []).ok()?;
+    let _ = ioctl(&handle, FSCTL_DISMOUNT_VOLUME, None, &mut []);
+    Some(handle)
 }
 
 pub(crate) fn prepare_for_write(drive: &Drive) -> Result<Prepared> {
     let disk = disk_number(drive)?;
     let mut locks = Vec::new();
     for volume in volumes().into_iter().filter(|v| v.disks.contains(&disk)) {
-        let handle = open(&volume.name, GENERIC_READ | GENERIC_WRITE, 0)
-            .map_err(|e| access_error(&volume.name, e))?;
-        // Something may briefly hold the volume (indexer, antivirus): retry the lock.
-        let mut locked = false;
-        for attempt in 0..10 {
-            if ioctl(&handle, FSCTL_LOCK_VOLUME, None, &mut []).is_ok() {
-                locked = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200 * (attempt + 1)));
-        }
-        if !locked {
-            return Err(EtcherError::new(
-                ErrorCode::Io,
-                format!(
-                    "could not lock {} ({}); close programs using the drive",
-                    volume.paths.join(", "),
-                    volume.name
-                ),
-            ));
-        }
-        ioctl(&handle, FSCTL_DISMOUNT_VOLUME, None, &mut [])
-            .map_err(|e| EtcherError::io(format!("dismounting {}", volume.name), e))?;
-        locks.push(handle);
+        locks.push(lock_and_dismount(&volume)?);
     }
     // Clear the partition table so Windows does not mount the old volumes
     // again mid-write (etcher-sdk runs `diskpart clean` for the same reason).
@@ -392,7 +448,30 @@ pub(crate) fn prepare_for_write(drive: &Drive) -> Result<Prepared> {
         )
     })?;
     let _ = ioctl(&disk_handle, IOCTL_DISK_UPDATE_PROPERTIES, None, &mut []);
-    Ok(Prepared { _locks: locks })
+    // Keep re-locking this disk's volumes for as long as the write runs
+    // (see `relock_disk_volumes`): the unlocked RAW volume it guards
+    // against was observed to show up anywhere from under a second to
+    // several seconds after the clear above, on no fixed schedule, so a
+    // short burst of polling right here is not enough.
+    let stop = Arc::new(AtomicBool::new(false));
+    let watcher = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            // Owned by this thread, not by `Prepared`: these only need to
+            // outlive the write, which is exactly this thread's lifetime,
+            // and they are released the moment it exits below.
+            let mut extra_locks = Vec::new();
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(200));
+                relock_disk_volumes(disk, &mut extra_locks);
+            }
+        })
+    };
+    Ok(Prepared {
+        _locks: locks,
+        stop,
+        watcher: Some(watcher),
+    })
 }
 
 pub(crate) fn open_device(drive: &Drive) -> Result<crate::target::BlockDevice> {
@@ -415,12 +494,14 @@ pub(crate) fn open_device_read_only(drive: &Drive) -> Result<crate::target::Bloc
     Ok(crate::target::BlockDevice::new(drive, File::from(handle)))
 }
 
-/// Tells Windows to re-read the new partition table.
-pub(crate) fn after_write(drive: &Drive) {
-    if let Ok(handle) = open(&drive.device, GENERIC_READ | GENERIC_WRITE, 0) {
-        let _ = ioctl(&handle, IOCTL_DISK_UPDATE_PROPERTIES, None, &mut []);
-    }
-}
+/// Nothing to do: unlike Linux and macOS, Windows does not auto-mount the
+/// new partitions until something asks it to re-read the partition table
+/// (`prepare_for_write` already does that once, next time the drive is
+/// written), so there is nothing here to unmount. Forcing a rescan right
+/// after writing only makes Windows go probe the image's partitions
+/// immediately — including ones it cannot read, which it then reports with
+/// "you need to format this disk" dialogs — for no benefit.
+pub(crate) fn after_write(_drive: &Drive) {}
 
 pub(crate) fn is_elevated() -> bool {
     // SAFETY: no arguments.

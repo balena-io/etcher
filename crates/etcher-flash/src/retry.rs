@@ -60,6 +60,7 @@ fn is_transient(error: &io::Error) -> bool {
         2,    // ERROR_FILE_NOT_FOUND (node: ENOENT)
         21,   // ERROR_NOT_READY
         170,  // ERROR_BUSY
+        433,  // ERROR_DEV_NOT_EXIST (node: UNKNOWN, also retried by etcher-sdk)
         1167, // ERROR_DEVICE_NOT_CONNECTED
     ];
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
