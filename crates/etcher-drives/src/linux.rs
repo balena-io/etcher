@@ -215,8 +215,7 @@ fn to_drive(dev: &Value) -> Option<Drive> {
         // nbd-backed root is virtual too, and must not lose that protection
         // just because `ETCHER_ALLOW_VIRTUAL_DRIVES` makes virtual drives
         // visible at all.
-        is_system: has_system_mount
-            || (!is_virtual && !(removable || hotplug || is_usb || is_card)),
+        is_system: has_system_mount || !(is_virtual || removable || hotplug || is_usb || is_card),
         is_read_only: bool_field(dev, "ro"),
         is_removable: removable || hotplug,
         is_usb,
