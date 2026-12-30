@@ -1,0 +1,30 @@
+---
+source: apps/etcher-cli/src/gui/snapshot_tests.rs
+assertion_line: 214
+expression: dump
+---
+Window
+  GenericContainer
+    Pane
+      GenericContainer
+        GenericContainer
+        GenericContainer
+          GenericContainer
+        GenericContainer
+          GenericContainer
+            Unknown [696,16 32x32]
+        GenericContainer
+          GenericContainer
+            GenericContainer
+              Label "etcher-test.img" [111,234 87x16]
+                TextRun "etcher-test.img" [111,234 87x16]
+              Link "Cancel" [135,253 39x16]
+                TextRun "Cancel" [135,253 39x16]
+              Label "5.0 MB" [135,272 39x16]
+                TextRun "5.0 MB" [135,272 39x16]
+          GenericContainer
+            GenericContainer
+              Button "Select target" [301,234 199x51]
+          GenericContainer
+            GenericContainer
+              Button "Flash!" [546,234 199x51] (disabled)

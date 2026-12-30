@@ -1,0 +1,17 @@
+#!/bin/sh
+set -e
+
+# Reload udev rules after the package's rule file is gone, so access stops
+# being granted without a reboot. Best-effort: a missing/failing udevadm
+# must not fail the package removal.
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules || true
+    udevadm trigger --subsystem-match=usb || true
+fi
+
+# Same for the desktop database, now that the .desktop file is gone too.
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+fi
+
+exit 0

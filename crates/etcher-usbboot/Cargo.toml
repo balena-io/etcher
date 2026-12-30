@@ -1,0 +1,37 @@
+[package]
+name = "etcher-usbboot"
+description = "Raspberry Pi usbboot: brings a Compute Module in USB boot-loader mode up as an ordinary mass-storage drive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+homepage.workspace = true
+repository.workspace = true
+build = "build.rs"
+
+[dependencies]
+etcher-core.workspace = true
+nusb = "0.2"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# `windows_driver.rs`'s WinUSB driver install, for a Compute Module with no
+# driver bound at all yet (see that module's own doc comment) — building an
+# (unsigned, or release-time-signed) security catalog and PnP driver
+# installation. `scan.rs`'s own cfgmgr32 walk for driverless devices also
+# needs `Win32_Devices_Properties`.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
+    "Win32_Foundation",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+] }

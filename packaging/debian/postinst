@@ -1,0 +1,21 @@
+#!/bin/sh
+set -e
+
+# Make the usbboot udev rule take effect immediately, without a reboot or
+# relogin. Best-effort: a missing/failing udevadm must not fail the
+# package install.
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules || true
+    udevadm trigger --subsystem-match=usb || true
+fi
+
+# Make the desktop file's new MimeType=x-scheme-handler/etcher; (for
+# etcher:// deep links) visible to the desktop environment immediately,
+# without a relogin. Best-effort, and deliberately not `xdg-mime default`:
+# this script runs as root, so it would only ever set root's own default
+# handler, never the real logged-in user's.
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+fi
+
+exit 0

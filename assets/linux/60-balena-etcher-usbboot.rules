@@ -1,0 +1,14 @@
+# Grants the local logged-in user raw USB access to a Raspberry Pi
+# Compute Module's boot-ROM device (no driver to install on Linux, unlike
+# Windows — see crates/etcher-usbboot/src/devices.rs for every known
+# product id this covers). Without this, opening the device as a non-root
+# user fails with a permission error; see crates/etcher-usbboot's own
+# transport.rs for that error's hint text.
+#
+# TAG+="uaccess" is the systemd-logind mechanism: it grants access to
+# whichever user is logged in at the local seat, without a dedicated group
+# or a reboot/relogin, on any modern systemd desktop.
+SUBSYSTEM=="usb", ATTR{idVendor}=="0a5c", ATTR{idProduct}=="2763", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0a5c", ATTR{idProduct}=="2764", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0a5c", ATTR{idProduct}=="2711", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0a5c", ATTR{idProduct}=="2712", MODE="0660", TAG+="uaccess"
